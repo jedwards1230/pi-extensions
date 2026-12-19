@@ -30,7 +30,26 @@ export class DiscoveryError extends Error {
   override name = "DiscoveryError";
 }
 
-const MAX_BODY_BYTES = 8 * 1024 * 1024;
+export const MAX_BODY_BYTES = 8 * 1024 * 1024;
+
+/** Read the body, stopping as soon as it passes MAX_BODY_BYTES (Content-Length may be absent). */
+async function readCapped(res: Response, path: string): Promise<string> {
+  if (!res.body) return "";
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > MAX_BODY_BYTES) {
+      await reader.cancel().catch(() => {});
+      throw new DiscoveryError(`LiteLLM ${path}: response too large`);
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
 
 async function getJson(url: string, key: string, signal: AbortSignal, fetchImpl: typeof fetch): Promise<unknown> {
   const path = new URL(url).pathname;
@@ -56,8 +75,7 @@ async function getJson(url: string, key: string, signal: AbortSignal, fetchImpl:
     await res.body?.cancel().catch(() => {});
     throw new DiscoveryError(`LiteLLM ${path}: response too large`);
   }
-  const text = await res.text();
-  if (text.length > MAX_BODY_BYTES) throw new DiscoveryError(`LiteLLM ${path}: response too large`);
+  const text = await readCapped(res, path);
   try {
     return JSON.parse(text);
   } catch {

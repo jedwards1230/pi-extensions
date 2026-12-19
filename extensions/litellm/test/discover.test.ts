@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import type { Model } from "@earendil-works/pi-ai";
 import { resolveConfig } from "../config.ts";
-import { anthropicBaseUrl, DiscoveryError, discover, listModelIds, toModel } from "../discover.ts";
+import { anthropicBaseUrl, DiscoveryError, discover, listModelIds, MAX_BODY_BYTES, toModel } from "../discover.ts";
 import { type MockServer, startMock } from "./mock-litellm.ts";
 
 const KEY = "sk-test-key";
@@ -116,6 +116,20 @@ describe("discover against a mock LiteLLM", () => {
     } finally {
       mock.options.redirectTo = undefined;
       await other.close();
+    }
+  });
+
+  it("stops reading a chunked body past the size cap", async () => {
+    mock.options.oversizeBytes = MAX_BODY_BYTES * 4;
+    try {
+      await assert.rejects(discover(cfg(), KEY, AbortSignal.timeout(10_000)), /response too large/);
+      await new Promise((r) => setTimeout(r, 200));
+      assert.ok(
+        (mock.options.oversizeSent ?? Infinity) < MAX_BODY_BYTES * 2,
+        `client kept reading: ${mock.options.oversizeSent} bytes sent`,
+      );
+    } finally {
+      mock.options.oversizeBytes = undefined;
     }
   });
 

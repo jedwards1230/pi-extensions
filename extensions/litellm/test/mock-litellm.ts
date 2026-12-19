@@ -25,6 +25,10 @@ export interface MockOptions {
   infoStatus?: number;
   /** Redirect /models to this URL. */
   redirectTo?: string;
+  /** Stream this many bytes from /models, chunked, with no Content-Length. */
+  oversizeBytes?: number;
+  /** Set by the mock: bytes of the oversize body written before the client went away. */
+  oversizeSent?: number;
   /** Text the chat endpoints stream back. */
   reply?: string;
 }
@@ -130,6 +134,22 @@ export async function startMock(options: MockOptions): Promise<MockServer> {
 
     if (req.method === "GET" && (path === "/v1/models" || path === "/models")) {
       if (options.delayMs) await sleep(options.delayMs);
+      if (options.oversizeBytes) {
+        res.writeHead(200, { "content-type": "application/json" }); // chunked: no Content-Length
+        const chunk = Buffer.alloc(64 * 1024, 32);
+        let sent = 0;
+        let gone = false;
+        res.once("close", () => {
+          gone = true;
+        });
+        while (sent < options.oversizeBytes && !gone) {
+          sent += chunk.length;
+          if (!res.write(chunk))
+            await new Promise((r) => (gone ? r(undefined) : res.once("drain", r).once("close", r)));
+        }
+        options.oversizeSent = sent;
+        return res.end();
+      }
       if (options.redirectTo) {
         res.writeHead(302, { location: options.redirectTo });
         return res.end();
