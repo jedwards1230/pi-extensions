@@ -16,20 +16,11 @@ set +e  # Never exit on error in session-start
 if [ "${CLAUDE_CODE_REMOTE:-}" = "true" ]; then
   echo "[session-start] Running in Claude Code Web (ephemeral container)" >&2
 
-  # TODO: Install tools needed for this project in web sessions.
-  # Tools installed in the Dockerfile are NOT available in web sessions.
-  # Examples:
-  #   # Install Go
-  #   GO_VERSION=1.24.3
-  #   curl -fsSL "https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz" | tar -xz -C /usr/local
-  #   export PATH="/usr/local/go/bin:/root/go/bin:$PATH"
-  #
-  #   # Install yq
-  #   YQ_VERSION=v4.52.4
-  #   curl -fsSL "https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_amd64" \
-  #     -o /usr/local/bin/yq && chmod +x /usr/local/bin/yq
-
-  echo "[session-start] TODO: add tool installation logic for web sessions" >&2
+  # Web containers start from a fresh clone: install dependencies (and the pinned pi CLI).
+  if command -v npm >/dev/null 2>&1 && [ ! -d "$CLAUDE_PROJECT_DIR/node_modules" ]; then
+    (cd "$CLAUDE_PROJECT_DIR" && npm ci --no-audit --no-fund >&2) \
+      || echo "[session-start] npm ci failed; run it manually" >&2
+  fi
 else
   echo "[session-start] Running in local devcontainer — tools pre-installed" >&2
 fi

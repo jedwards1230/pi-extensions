@@ -1,4 +1,5 @@
-# .github/dependabot.yml — Dependabot version updates (per repo-standards Wave 3)
+# Dependabot version updates. Every label in `labels:` must already exist in the repo
+# (Dependabot silently drops missing ones): `dependency` and `chore`.
 version: 2
 updates:
   - package-ecosystem: github-actions
@@ -13,6 +14,24 @@ updates:
     groups:
       actions:
         patterns: ["*"]
+
+  - package-ecosystem: npm
+    directory: "/"
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    labels: ["dependency", "chore"]
+    commit-message:
+      prefix: "deps(npm)"
+    # The Pi packages are the test target, not a library dependency: bump them by hand,
+    # together, and rerun the smoke test (see AGENTS.md).
+    ignore:
+      - dependency-name: "@earendil-works/*"
+    groups:
+      npm:
+        patterns: ["*"]
+
   - package-ecosystem: docker
     directory: "/.devcontainer"
     schedule:
