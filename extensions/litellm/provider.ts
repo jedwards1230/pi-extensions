@@ -27,6 +27,8 @@ export interface ProviderDeps {
  * Stored /login key first, then the configured env var: the same order as envApiKeyAuth.
  * A stored `!command` key reaches extensions unresolved, and resolving it would mean
  * running a shell command, so discovery skips it and uses the env var instead.
+ * Only `!` is checked: Pi's AuthStorage.read() has already resolved `$VAR` templates in
+ * every other key (unlike seed.ts, which reads the raw file), so a `$` here is literal.
  */
 export function resolveKey(
   credential: Credential | undefined,
