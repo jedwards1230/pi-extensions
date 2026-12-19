@@ -45,7 +45,7 @@ out (LiteLLM down, slow, no key yet), Pi uses the saved list unchanged. The seed
 headless runs see whatever the last interactive or RPC refresh saved).
 
 The seed uses a key saved with `/login` if it is a plain key, otherwise the environment variable
-(see Authentication). Interactive and RPC refreshes then update the list as usual.
+(see Authentication for which stored keys count as plain). Interactive and RPC refreshes then update the list as usual.
 
 On a fresh install with the seed off, the list is empty until the first interactive or RPC
 refresh.
@@ -54,14 +54,24 @@ refresh.
 
 The key is resolved in Pi's usual order: a key saved with `/login` (stored in
 `~/.pi/agent/auth.json` under the provider id), else the environment variable named by
-`apiKeyEnv` (default `PI_LITELLM_API_KEY`). The same key is used for discovery and for chat.
+`apiKeyEnv` (default `PI_LITELLM_API_KEY`). Chat always uses that key; discovery uses it too,
+with the exceptions below.
 
 A LiteLLM virtual key's model access is the allowlist: give each Pi install its own key scoped to
 the models it should see. `include`/`exclude` below only filter what the key already allows.
 
-`auth.json` keys written as `!command` or with `$VAR` templates are not used for discovery: Pi
-resolves those itself for chat requests, but running commands is not this extension's job.
-Discovery falls back to the env var in that case; chat still uses the stored key.
+Pi resolves some `auth.json` keys itself: `!command` keys (it runs the command) and `$VAR`
+templates (`$$` is a literal `$`). Discovery handles them like this:
+
+- **Startup seed:** reads `auth.json` directly, before Pi resolves anything, so it skips any
+  stored key that starts with `!` or contains `$`, and uses the env var instead. That includes
+  a literal `$` written as `$$`.
+- **Interactive and RPC refreshes:** use the key Pi passes in. `$VAR` templates are already
+  resolved there, so they work; `!command` keys arrive unresolved and are skipped in favour of
+  the env var, because running commands is not this extension's job.
+
+So with a `!command` key and no env var, the list comes only from what Pi has saved, and chat
+still works.
 
 ## Settings
 
