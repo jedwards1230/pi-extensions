@@ -25,6 +25,20 @@ not memory. Source: [`badlogic/pi-mono`](https://github.com/badlogic/pi-mono); d
 
 ## Gotchas
 
+- **Several cache-only refreshes start at once.** Pi calls `refreshModels({ allowNetwork: false })`
+  once per provider registration plus once more, and each call aborts the previous one. Work
+  tied to one call's `signal` is cancelled almost at once; share it across calls instead (see
+  the seed in `extensions/litellm/provider.ts`).
+- **`pi -p` and `pi --list-models` never refresh from the network.** Only interactive mode
+  (startup, `/model`) and RPC mode do; `pi update --models` doesn't load extensions. Anything a
+  headless run needs must happen in the cache-only refresh.
+- **`pi.getSettings()` throws during the extension factory** ("not initialized"). Config needed at
+  registration time is read from `<getAgentDir()>/settings.json` directly.
+- **A stored `!command` key reaches extensions unresolved.** Never send it; never execute it.
+- **A `models.json` `providers.<id>` entry overrides an extension provider of the same id**
+  (its `models` and `baseUrl` win). Consumers migrating from a static setup must delete it.
+- **`createProvider` merges the saved list over `models`.** Passing fetched models as the static
+  baseline does not remove stale ones.
 - **Host packages are peers.** `@earendil-works/*` go in `peerDependencies: "*"` and pinned
   `devDependencies`, never `dependencies` (a second copy breaks Pi's module mapping). Bump the
   pinned version by hand and rerun the smoke test.
