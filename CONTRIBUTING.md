@@ -52,7 +52,7 @@ Keep documentation current as part of the change, not as a follow-up:
 ## Before you open a PR
 
 - Run `npm run check && npm run smoke`.
-- Run `pre-commit run --all-files`.
+- Run `pre-commit run --all-files`, and `actionlint` if you touched `.github/workflows/`.
 - Sweep for anything deployment-specific (AGENTS.md invariant 1): `git diff origin/main` should
   contain no real hostnames, IPs, secret references, or personal details.
 
