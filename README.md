@@ -3,7 +3,9 @@
 Extensions for the [Pi coding agent](https://pi.dev), one directory per extension under
 [`extensions/`](extensions/). The whole repo installs as one Pi package.
 
-No extensions yet; [CONTRIBUTING.md](CONTRIBUTING.md#adding-an-extension) covers adding one.
+| Extension                                 | What it does                                                                                                              |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| [`litellm`](extensions/litellm/README.md) | A `litellm` provider that discovers the models your LiteLLM proxy key can use, with metadata, and keeps the list current. |
 
 Each extension's `README.md` describes what it does, what it contacts, and its settings.
 

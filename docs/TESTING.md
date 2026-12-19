@@ -14,8 +14,8 @@ its wire format). Pure logic gets fast unit tests; nothing hits a real network s
 | Provider / runtime glue       | unit  | every push | Drive the extension's Pi-facing objects the way Pi does (e.g. `refreshModels` with a recording `publish`), including Pi's concurrency (superseded calls)                                                                                           |
 | End to end in Pi              | smoke | every push | `extensions/<name>/test/smoke/*.smoke.ts`: `pi install` this repo into an isolated agent dir, then run the pinned `pi` CLI (`--list-models`, `-p`, offline, settings and `auth.json` config) against the mock and assert on what the mock received |
 
-Smoke tests give every `pi` run its own `HOME` and `PI_CODING_AGENT_DIR` and strip inherited
-`PI_*` and `*_API_KEY` variables, so the developer's real Pi config never leaks in or out.
+The LiteLLM smoke test is the reference for the last layer; copy its `pi()` helper (isolated
+`HOME` and `PI_CODING_AGENT_DIR`, inherited `PI_*` and `*_API_KEY` stripped).
 
 ## Explicitly avoid
 
