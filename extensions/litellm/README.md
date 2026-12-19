@@ -34,12 +34,18 @@ Pi saves each provider's last fetched list in `~/.pi/agent/models-store.json` an
 from the network only in interactive mode (at startup and when you open `/model`) and in RPC
 mode. `pi -p` and `pi --list-models` only read the saved list.
 
-So the extension also **seeds** the list once per process, during Pi's startup: one fetch,
-capped at `seedTimeoutMs` (2 s). When it succeeds, the result **replaces** the saved list and is
-saved, so a model removed from your key disappears on the next run, headless or not. When it
-fails or times out (LiteLLM down, slow, no key yet), Pi uses the saved list unchanged. The seed is
-skipped when `PI_OFFLINE` is set or `--offline` is passed, and can be turned off with `seed:
-false` (then headless runs see whatever the last interactive or RPC refresh saved).
+So the extension also **seeds** the list once per process while Pi loads it: one fetch, capped
+at `seedTimeoutMs` (2 s), finished before Pi looks up `--model` or lists models. When it
+succeeds, the result **replaces** the saved list for that run, so a model removed from your key
+disappears on the next run, headless or not, and Pi saves it as the new last-known list. (The
+save is best effort: Pi owns that file, and a run that exits immediately, like `--list-models`,
+can end before Pi writes it. The next successful seed saves again.) When the seed fails or times
+out (LiteLLM down, slow, no key yet), Pi uses the saved list unchanged. The seed is skipped when
+`PI_OFFLINE` is set or `--offline` is passed, and can be turned off with `seed: false` (then
+headless runs see whatever the last interactive or RPC refresh saved).
+
+The seed uses a key saved with `/login` if it is a plain key, otherwise the environment variable
+(see Authentication). Interactive and RPC refreshes then update the list as usual.
 
 On a fresh install with the seed off, the list is empty until the first interactive or RPC
 refresh.
@@ -53,9 +59,9 @@ The key is resolved in Pi's usual order: a key saved with `/login` (stored in
 A LiteLLM virtual key's model access is the allowlist: give each Pi install its own key scoped to
 the models it should see. `include`/`exclude` below only filter what the key already allows.
 
-`auth.json` keys written as `!command` are not used for discovery: Pi hands them to extensions
-unresolved, and running the command is not this extension's job. Discovery falls back to the env
-var in that case.
+`auth.json` keys written as `!command` or with `$VAR` templates are not used for discovery: Pi
+resolves those itself for chat requests, but running commands is not this extension's job.
+Discovery falls back to the env var in that case; chat still uses the stored key.
 
 ## Settings
 
@@ -124,10 +130,11 @@ thinking settings instead.
 
 ### Interaction with `models.json`
 
-Pi applies `models.json` provider entries on top of extension providers, and a
-`providers.<providerId>` entry there takes over: its `models` replace the discovered list and its
-`baseUrl` replaces the configured one (verified with Pi 1.10.0). Remove any such block, for
-example from a previous static setup, when switching to this extension.
+Pi applies `models.json` provider entries on top of extension providers. A
+`providers.<providerId>` entry there (for example, left over from a static setup) wins: its
+`baseUrl` replaces the configured one, its `models` are mixed in with the discovered ones, and
+`pi -p` can then report a discovered model as unknown and send requests to the old URL (seen
+with Pi 1.10.0). Remove the block when switching to this extension.
 
 ## Data it stores
 

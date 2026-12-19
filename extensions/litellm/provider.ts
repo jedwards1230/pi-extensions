@@ -2,8 +2,8 @@
  * Pi provider for a LiteLLM proxy.
  *
  * Built on pi-ai's createProvider, which restores the saved list from models-store.json,
- * skips the network when Pi says so, and persists each successful fetch. One addition:
- * the startup seed (see refreshModels below).
+ * skips the network when Pi says so, and persists each successful fetch. One addition: the
+ * startup seed (seed.ts) becomes the baseline list in place of the saved one (see refreshModels).
  */
 
 import type { Credential, Provider, RefreshModelsContext } from "@earendil-works/pi-ai";
@@ -19,6 +19,8 @@ import { discover, type LiteLLMModel } from "./discover.ts";
 export interface ProviderDeps {
   env?: Record<string, string | undefined>;
   fetch?: typeof fetch;
+  /** Models fetched at startup by fetchSeed; they replace the saved list for this process. */
+  seed?: LiteLLMModel[];
 }
 
 /**
@@ -36,60 +38,27 @@ export function resolveKey(
   return fromEnv ? fromEnv : undefined;
 }
 
-function isOffline(env: Record<string, string | undefined>): boolean {
-  const v = env.PI_OFFLINE;
-  return v !== undefined && !["", "0", "false", "no"].includes(v.toLowerCase());
-}
-
-/** Marks the refresh context that carries the seeded list into fetchModels. */
-const SEEDED = Symbol("litellm.seeded");
-type SeedContext = RefreshModelsContext & { [SEEDED]?: LiteLLMModel[] };
-
-/** Resolve with the promise's value, or undefined as soon as `signal` aborts. */
-function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T | undefined> {
-  if (signal.aborted) return Promise.resolve(undefined);
-  return new Promise((resolve) => {
-    const onAbort = () => resolve(undefined);
-    signal.addEventListener("abort", onAbort, { once: true });
-    promise.then(
-      (value) => {
-        signal.removeEventListener("abort", onAbort);
-        resolve(value);
-      },
-      () => {
-        signal.removeEventListener("abort", onAbort);
-        resolve(undefined);
-      },
-    );
-  });
-}
-
 export function createLiteLLMProvider(cfg: LiteLLMConfig, deps: ProviderDeps = {}): Provider {
   const env = deps.env ?? process.env;
   const fetchImpl = deps.fetch ?? fetch;
 
-  /** True once the seed has been published, has failed, or does not apply. */
-  let seedDone = !cfg.seed;
-  /**
-   * One seed fetch per process, shared across refreshes. Pi starts several cache-only
-   * refreshes at startup and each supersedes (aborts) the previous one, so the seed must
-   * not be tied to any single refresh's signal; it has its own deadline instead.
-   */
-  let seedFetch: Promise<LiteLLMModel[] | undefined> | undefined;
+  const seed = deps.seed;
+  /** The seed is saved to models-store.json best-effort, until one write is accepted. */
+  let persistSeed = seed !== undefined;
 
   const base = createProvider({
     id: cfg.providerId,
     name: cfg.name,
     baseUrl: cfg.baseUrl,
     auth: { apiKey: envApiKeyAuth(`${cfg.name} virtual key`, [cfg.apiKeyEnv]) },
-    models: [],
+    // The seed is the static baseline: listed from the moment Pi registers the provider,
+    // with no publication to race Pi's startup refreshes or process exit.
+    models: seed ?? [],
     api: {
       "openai-completions": openAICompletionsApi(),
       "anthropic-messages": anthropicMessagesApi(),
     },
     fetchModels: async (ctx) => {
-      const seeded = (ctx as SeedContext)[SEEDED];
-      if (seeded) return seeded;
       const key = resolveKey(ctx.credential, cfg, env);
       if (!key) throw new Error(`${cfg.name}: no API key (run /login or set ${cfg.apiKeyEnv})`);
       return discover(cfg, key, AbortSignal.any([ctx.signal, AbortSignal.timeout(cfg.fetchTimeoutMs)]), fetchImpl);
@@ -99,32 +68,19 @@ export function createLiteLLMProvider(cfg: LiteLLMConfig, deps: ProviderDeps = {
   return {
     ...base,
     /**
-     * Pi's first refresh after loading extensions is cache-only (allowNetwork: false), and
-     * `pi -p` / `--list-models` never run a network refresh. So on that first call, fetch
-     * once with a short deadline. On success the result replaces the saved list and is
-     * persisted (authoritative: models removed from the key disappear). On any failure,
-     * fall back to the normal cache-only restore.
+     * Cache-only refreshes (allowNetwork: false; the only kind `pi -p` and `--list-models`
+     * run) restore the saved list over the baseline. With a seed, skip that restore so models
+     * removed from the key don't linger (the seed is authoritative), and save the seed so a
+     * later run that can't reach LiteLLM starts from it. Pi supersedes (aborts) startup
+     * refreshes freely, so the save is retried until one is accepted.
      */
     refreshModels: async (ctx: RefreshModelsContext) => {
       if (!base.refreshModels) return;
-      if (!seedDone && !ctx.allowNetwork) {
-        const key = resolveKey(ctx.credential, cfg, env);
-        if (!key || isOffline(env)) {
-          seedDone = true;
-        } else {
-          seedFetch ??= discover(cfg, key, AbortSignal.timeout(cfg.seedTimeoutMs), fetchImpl).catch(() => undefined);
-          const models = await untilAborted(seedFetch, ctx.signal);
-          if (ctx.signal.aborted) return; // superseded; the newer refresh picks the seed up
-          if (models) {
-            // stored: undefined skips restoring the old list; allowNetwork: true makes
-            // createProvider call fetchModels, which returns the seeded list and persists it.
-            const seedCtx: SeedContext = { ...ctx, stored: undefined, allowNetwork: true, [SEEDED]: models };
-            await base.refreshModels(seedCtx);
-            if (!ctx.signal.aborted) seedDone = true;
-            return;
-          }
-          seedDone = true;
+      if (seed && !ctx.allowNetwork) {
+        if (persistSeed && (await ctx.publish({ persist: { models: seed, checkedAt: Date.now() } }))) {
+          persistSeed = false;
         }
+        return;
       }
       return base.refreshModels(ctx);
     },

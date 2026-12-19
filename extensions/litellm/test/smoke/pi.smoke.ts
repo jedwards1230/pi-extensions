@@ -8,7 +8,7 @@
 
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { after, afterEach, before, beforeEach, describe, it } from "node:test";
@@ -30,6 +30,12 @@ interface RunResult {
 }
 
 let home: string;
+/**
+ * A copy of the package as consumers get it: package.json and extensions/, no node_modules.
+ * Installing the repo itself would let the extension resolve the devDependency copies of the
+ * Pi packages; a consumer's checkout has none and must resolve Pi's own.
+ */
+let pkg: string;
 let agentDir: string;
 
 /** Run pi with an isolated HOME/agent dir and no inherited PI_* or provider keys. */
@@ -75,6 +81,27 @@ function listed(out: string, provider = "litellm"): Map<string, string[]> {
   return rows;
 }
 
+/** Model ids Pi has saved for a provider in models-store.json. */
+function savedIds(provider = "litellm"): string[] {
+  try {
+    const store = JSON.parse(readFileSync(join(agentDir, "models-store.json"), "utf8"));
+    return (store[provider]?.models ?? []).map((m: { id: string }) => m.id).sort();
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Run until Pi has saved the seeded list. Saving is best-effort: Pi owns models-store.json
+ * and `--list-models` can exit before its write lands, so a run may need repeating.
+ */
+async function primeSavedList(env: Record<string, string>): Promise<void> {
+  for (let attempt = 0; attempt < 5 && savedIds().length === 0; attempt++) {
+    await pi(["--list-models", "litellm"], env);
+  }
+  assert.deepEqual(savedIds(), ["alpha", "beta", "claude-mock"], "seed was saved to models-store.json");
+}
+
 function writeSettings(extra: Record<string, unknown>): void {
   const path = join(agentDir, "settings.json");
   const current = existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : {};
@@ -87,6 +114,12 @@ describe(`litellm extension in pi ${PINNED_PI}`, () => {
 
   before(async () => {
     assert.ok(existsSync(PI), `pi binary missing at ${PI}; run npm ci`);
+    pkg = mkdtempSync(join(tmpdir(), "pi-smoke-pkg-"));
+    cpSync(join(REPO, "package.json"), join(pkg, "package.json"));
+    cpSync(join(REPO, "extensions"), join(pkg, "extensions"), {
+      recursive: true,
+      filter: (src) => !src.split("/").includes("test"),
+    });
     mock = await startMock({
       key: KEY,
       models: [
@@ -96,7 +129,10 @@ describe(`litellm extension in pi ${PINNED_PI}`, () => {
       ],
     });
   });
-  after(() => mock.close());
+  after(async () => {
+    await mock.close();
+    rmSync(pkg, { recursive: true, force: true });
+  });
 
   beforeEach(async () => {
     home = mkdtempSync(join(tmpdir(), "pi-smoke-"));
@@ -105,7 +141,7 @@ describe(`litellm extension in pi ${PINNED_PI}`, () => {
     mock.requests.length = 0;
     mock.options.models = mock.options.models.filter(() => true);
     env = { PI_LITELLM_BASE_URL: mock.baseUrl, PI_LITELLM_API_KEY: KEY, PI_LITELLM_ANTHROPIC_MODELS: "^claude-" };
-    const install = await pi(["install", REPO]);
+    const install = await pi(["install", pkg]);
     assert.equal(install.code, 0, `pi install failed:\n${install.stdout}\n${install.stderr}`);
   });
   afterEach(() => rmSync(home, { recursive: true, force: true }));
@@ -163,7 +199,7 @@ describe(`litellm extension in pi ${PINNED_PI}`, () => {
   });
 
   it("keeps the saved list, quickly, when LiteLLM is down", async () => {
-    await pi(["--list-models", "litellm"], env);
+    await primeSavedList(env);
     const down = { ...env, PI_LITELLM_BASE_URL: "http://127.0.0.1:9/v1" };
     // A model whose baseUrl was saved still lists; the failed seed must not wipe it.
     const r = await pi(["--list-models", "litellm"], down);
@@ -172,7 +208,7 @@ describe(`litellm extension in pi ${PINNED_PI}`, () => {
   });
 
   it("bounds startup by the seed timeout when LiteLLM hangs", async () => {
-    await pi(["--list-models", "litellm"], env);
+    await primeSavedList(env);
     const baseline = (await pi(["--list-models", "litellm"], { ...env, PI_LITELLM_SEED: "0" })).ms;
     mock.options.delayMs = 20_000;
     try {
