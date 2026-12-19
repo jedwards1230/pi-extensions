@@ -1,0 +1,43 @@
+{
+  "name": "pi-extensions",
+  "private": true,
+  "version": "0.0.0",
+  "description": "Extensions for the Pi coding agent, installed as one git Pi package.",
+  "license": "MIT",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jedwards1230/pi-extensions.git"
+  },
+  "keywords": [
+    "pi-package"
+  ],
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "pi": {
+    "extensions": [
+      "./extensions/*/index.ts"
+    ],
+    "changelogPath": ""
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "lint": "biome check .",
+    "format": "biome check --write .",
+    "test": "node --test --test-reporter=spec \"extensions/*/test/*.test.ts\"",
+    "smoke": "node --test --test-reporter=spec --test-concurrency=1 \"extensions/*/test/smoke/*.smoke.ts\"",
+    "check": "npm run typecheck && npm run lint && npm test"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-ai": "*",
+    "@earendil-works/pi-coding-agent": "*"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.11",
+    "@earendil-works/pi-ai": "1.10.0",
+    "@earendil-works/pi-coding-agent": "1.10.0",
+    "@types/node": "^26.6.12",
+    "typescript": "^7.1.2"
+  }
+}

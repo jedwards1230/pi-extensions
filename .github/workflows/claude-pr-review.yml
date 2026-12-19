@@ -1,8 +1,7 @@
-# PR review — calls the shared reusable workflow in
-# jedwards1230/release-workflows, which runs claude-code-action@v1 in Haiku
-# PR-review mode with the public jedwards1230-plugins marketplace + review-team
-# plugin enabled by default. The focus below is appended to the base prompt.
-name: PR Review
+# PR review: calls the shared reusable in jedwards1230/release-workflows, which runs
+# claude-code-action with the public jedwards1230-plugins review-team plugin. The focus below
+# is appended to its base prompt.
+name: Claude PR Review
 
 on:
   pull_request:
@@ -17,10 +16,11 @@ permissions:
 jobs:
   review:
     if: github.event.action != 'closed'
-    uses: jedwards1230/release-workflows/.github/workflows/claude-pr-review.yml@ba35e100f83d7276cf4cf519ae89bb0597fca04c # v1.13.1
+    uses: jedwards1230/release-workflows/.github/workflows/claude-pr-review.yml@9f6e82e1035f04e19bce5c78bbd750edac3b6ff5 # v1.13.2
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }} # preferred (subscription)
-      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }} # fallback (metered API)
+      # review gateway + telemetry (optional): the reusable only uses these when the caller repo has them
       LITELLM_CI_KEY: ${{ secrets.LITELLM_CI_KEY }}
       LENS_TRACING_KEY: ${{ secrets.LENS_TRACING_KEY }}
       TS_OAUTH_CLIENT_ID: ${{ secrets.TS_OAUTH_CLIENT_ID }}
@@ -29,18 +29,24 @@ jobs:
       LENS_CI_OTLP_ENDPOINT: ${{ secrets.LENS_CI_OTLP_ENDPOINT }}
     with:
       focus: |
-        template-repo is a starter scaffold other repos are cloned from, so
-        review for patterns that would propagate badly:
-        - Insecure defaults, missing permissions scoping in shipped workflows,
-          unpinned/outdated action versions.
-        - Correctness of any scaffolded scripts, Dockerfile, or config.
-        Keep it exemplary — flag anything a copier would inherit as a mistake.
-        Do NOT re-flag formatting/lint that CI owns.
+        pi-extensions holds public extensions for the Pi coding agent, written in TypeScript
+        and run in-process in other people's Pi installs (one directory per extension under
+        extensions/, installed as one git Pi package). Review against AGENTS.md's invariants:
+        - Public-repo hygiene: no real hostnames, IPs, secret references, or personal details
+          anywhere, including tests and docs.
+        - Secret and network safety: keys never logged, persisted, or put in errors; only the
+          configured endpoint is contacted; redirects refused; no child processes.
+        - Pi runtime correctness: startup work bounded, cancellable via the abort signal and
+          skipped offline; correct use of pi-ai provider/refresh APIs (cache-only vs network
+          refresh, superseded refreshes, persistence); headless (`pi -p`) parity.
+        - Config: every user-facing value is a documented setting, env overrides settings, and
+          the extension README matches behavior.
+        Do NOT re-flag type errors, lint, or formatting (tsc and Biome in CI own those).
 
   cancel-review:
     if: github.event.action == 'closed'
     permissions:
       actions: write
-    uses: jedwards1230/release-workflows/.github/workflows/claude-pr-review-cancel.yml@9a48fc8ec1985081e7337e4ae6669a2753f847ef # v1
+    uses: jedwards1230/release-workflows/.github/workflows/claude-pr-review-cancel.yml@9f6e82e1035f04e19bce5c78bbd750edac3b6ff5 # v1.13.2
     with:
       review_workflow: ${{ github.workflow }}

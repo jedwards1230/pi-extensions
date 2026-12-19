@@ -1,0 +1,58 @@
+# AGENTS.md
+
+Build, test, and lint commands live in [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## What this is
+
+**pi-extensions**: public extensions for the [Pi coding agent](https://pi.dev), one directory per
+extension (`extensions/<name>/index.ts`), installed as one git Pi package. The root
+`package.json` `pi.extensions` glob is the ship list. Extensions run in-process in the user's Pi,
+as the user, with their credentials.
+
+| Doc                                | Holds                                                                                                  |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| [docs/PRD.md](docs/PRD.md)         | Repo-wide goals, non-goals, and rules every extension follows                                          |
+| [docs/TESTING.md](docs/TESTING.md) | Test layers, what each proves, and what not to do                                                      |
+| `extensions/<name>/README.md`      | That extension's spec: what it does, contacts, stores, and its settings. Read before changing behavior |
+
+## Upstream is the source of truth
+
+Pi's API moves fast. Before relying on one, read the installed package at the pinned version
+(`node_modules/@earendil-works/pi-coding-agent/docs/` and `dist/`, `node_modules/@earendil-works/pi-ai/dist/`),
+not memory. Source: [`badlogic/pi-mono`](https://github.com/badlogic/pi-mono); docs at
+[pi.dev](https://pi.dev). When docs and code disagree, code wins; the published CLI runs
+`dist/bundle/`, so confirm surprising behavior there.
+
+## Gotchas
+
+- **Host packages are peers.** `@earendil-works/*` go in `peerDependencies: "*"` and pinned
+  `devDependencies`, never `dependencies` (a second copy breaks Pi's module mapping). Bump the
+  pinned version by hand and rerun the smoke test.
+- **The package `version` stays `0.0.0`.** Releases are git tags; `pi.changelogPath` is `""` so Pi
+  does not show a stale changelog.
+
+## Architecture invariants (violations are bugs)
+
+1. **Public and generic.** No hostnames, IPs, secret references, or personal details from any
+   real deployment, in code, tests, docs, or commit messages. Examples use `example.com` and
+   `localhost`.
+2. **An extension contacts only the endpoints its user configured.** No third-party catalogs,
+   telemetry, or defaults that point at a real host. Redirects are refused.
+3. **Secrets never leave the request.** Keys and response bodies are never logged, persisted by
+   the extension, or included in errors.
+4. **Startup is bounded.** Network work on Pi's startup path has an explicit timeout, honors the
+   abort signal, can be disabled, and is skipped when `PI_OFFLINE` is set. A down service never
+   blocks or crashes Pi.
+5. **No runtime dependencies, no child processes.** Extensions use Node built-ins and the
+   host-provided Pi packages only.
+6. **Opinions are config.** A value a user might change is a documented setting with a default,
+   never a literal. Every setting is listed in the extension's README.
+7. **The README matches behavior.** A change to what an extension does, contacts, stores, or reads
+   updates its `README.md` in the same PR.
+
+## Where knowledge goes
+
+- Machine-local facts → agent-local memory.
+- Working in this repo (gotchas, invariants, Pi API lessons) → this file, CONTRIBUTING.md, `docs/`,
+  or the extension's README.
+- Anything about a specific deployment → the consuming repo, never here.
