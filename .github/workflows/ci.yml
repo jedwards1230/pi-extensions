@@ -4,8 +4,7 @@ run-name: "CI — ${{ github.event.pull_request.title || github.ref_name }}"
 on:
   push:
     branches: [main]
-  pull_request:
-    branches: [main]
+  pull_request: # every base, so stacked PRs get CI too
   workflow_dispatch:
 
 concurrency:
@@ -16,10 +15,31 @@ permissions:
   contents: read
 
 jobs:
+  # Which suites exist. The test jobs are skipped until there is something to test; the CI
+  # gate accepts "skipped". (hashFiles() is not allowed in a job-level `if`.)
+  detect:
+    name: Detect extensions
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      extensions: ${{ steps.find.outputs.extensions }}
+      smoke: ${{ steps.find.outputs.smoke }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: find
+        run: |
+          shopt -s nullglob
+          ext=(extensions/*/index.ts)
+          smoke=(extensions/*/test/smoke/*.smoke.ts)
+          echo "extensions=$([ ${#ext[@]} -gt 0 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          echo "smoke=$([ ${#smoke[@]} -gt 0 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
   check:
     name: Typecheck, lint & unit tests (Node ${{ matrix.node }})
-    # Skipped until the first extension lands; the CI gate accepts "skipped".
-    if: hashFiles('extensions/*/index.ts') != ''
+    needs: detect
+    if: needs.detect.outputs.extensions == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     strategy:
@@ -41,7 +61,8 @@ jobs:
 
   smoke:
     name: Smoke test (pinned pi CLI)
-    if: hashFiles('extensions/*/test/smoke/*.smoke.ts') != ''
+    needs: detect
+    if: needs.detect.outputs.smoke == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -61,14 +82,16 @@ jobs:
   ci:
     name: CI
     if: always()
-    needs: [check, smoke]
+    needs: [detect, check, smoke]
     runs-on: ubuntu-latest
     steps:
       - name: Check results
         env:
+          DETECT: ${{ needs.detect.result }}
           CHECK: ${{ needs.check.result }}
           SMOKE: ${{ needs.smoke.result }}
         run: |
+          [ "$DETECT" = success ] || { echo "::error::detect job: $DETECT"; exit 1; }
           for r in "check=$CHECK" "smoke=$SMOKE"; do
             case "${r#*=}" in
               success|skipped) ;;
