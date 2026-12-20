@@ -49,21 +49,50 @@ for (const [net, prefix] of [
 }
 
 /** True for loopback, private, link-local, CGNAT, documentation, multicast and reserved addresses. */
+/** The eight 16-bit groups of an IPv6 address (a trailing dotted IPv4 part is folded in). */
+export function ipv6Groups(address: string): number[] | undefined {
+  let text = address.toLowerCase().replace(/%.*$/, ""); // drop a zone id
+  const v4 = text.match(/(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
+  if (v4) {
+    const [a, b, c, d] = v4.slice(1).map(Number) as [number, number, number, number];
+    text = `${text.slice(0, v4.index)}${((a << 8) | b).toString(16)}:${((c << 8) | d).toString(16)}`;
+  }
+  const halves = text.split("::");
+  if (halves.length > 2) return undefined;
+  const parse = (part: string | undefined) => (part ? part.split(":").map((g) => Number.parseInt(g, 16)) : []);
+  const head = parse(halves[0]);
+  const tail = parse(halves[1]);
+  const fill = halves.length === 2 ? 8 - head.length - tail.length : 0;
+  const groups = [...head, ...new Array<number>(Math.max(0, fill)).fill(0), ...tail];
+  return groups.length === 8 && groups.every((g) => Number.isInteger(g) && g >= 0 && g <= 0xffff) ? groups : undefined;
+}
+
+const v4Of = (hi: number, lo: number) => `${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`;
+
+/**
+ * The IPv4 address an IPv6 address carries, for the forms that reach an IPv4 host:
+ * IPv4-mapped (::ffff:0:0/96), IPv4-compatible (::/96), NAT64 well-known (64:ff9b::/96)
+ * and 6to4 (2002::/16).
+ */
+export function embeddedIpv4(groups: number[]): string | undefined {
+  const [g0, g1, g2, g3, g4, g5, g6, g7] = groups as [number, number, number, number, number, number, number, number];
+  const zero4 = g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0;
+  if (zero4 && (g5 === 0xffff || g5 === 0)) return v4Of(g6, g7);
+  if (g0 === 0x64 && g1 === 0xff9b && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) return v4Of(g6, g7);
+  if (g0 === 0x2002) return v4Of(g1, g2);
+  return undefined;
+}
+
+/** True for loopback, private, link-local, CGNAT, documentation, multicast and reserved addresses. */
 export function isNonPublicAddress(address: string): boolean {
   const family = isIP(address);
   if (family === 4) return NON_PUBLIC.check(address, "ipv4");
   if (family === 6) {
-    const lower = address.toLowerCase();
-    // IPv4-mapped (::ffff:a.b.c.d / ::ffff:hhhh:hhhh) and IPv4-compatible forms carry a v4 address.
-    const mapped = lower.match(/^::(?:ffff:)?(\d+\.\d+\.\d+\.\d+)$/);
-    if (mapped?.[1]) return NON_PUBLIC.check(mapped[1], "ipv4");
-    const hex = lower.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
-    if (hex?.[1] && hex[2]) {
-      const hi = Number.parseInt(hex[1], 16);
-      const lo = Number.parseInt(hex[2], 16);
-      return NON_PUBLIC.check(`${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`, "ipv4");
-    }
-    return NON_PUBLIC.check(address, "ipv6");
+    if (NON_PUBLIC.check(address, "ipv6")) return true;
+    const groups = ipv6Groups(address);
+    if (!groups) return true;
+    const v4 = embeddedIpv4(groups);
+    return v4 !== undefined && NON_PUBLIC.check(v4, "ipv4");
   }
   return true; // not an IP at all: refuse
 }

@@ -22,11 +22,28 @@ describe("isNonPublicAddress", () => {
     "::ffff:127.0.0.1",
     "::ffff:7f00:1",
     "::ffff:a9fe:a9fe",
+    "::7f00:1",
+    "::10.0.0.1",
+    "64:ff9b::7f00:1",
+    "64:ff9b::192.168.0.1",
+    "64:ff9b::a9fe:a9fe",
+    "2002:7f00:1::",
+    "2002:c0a8:101::1",
+    "64:ff9b:1::1",
+    "fe80::1%eth0",
     "not-an-ip",
   ]) {
     it(`refuses ${ip}`, () => assert.equal(isNonPublicAddress(ip), true));
   }
-  for (const ip of ["93.184.216.34", "8.8.8.8", "172.32.0.1", "2606:4700::1111", "::ffff:8.8.8.8"]) {
+  for (const ip of [
+    "93.184.216.34",
+    "8.8.8.8",
+    "172.32.0.1",
+    "2606:4700::1111",
+    "::ffff:8.8.8.8",
+    "64:ff9b::808:808",
+    "2002:808:808::1",
+  ]) {
     it(`allows ${ip}`, () => assert.equal(isNonPublicAddress(ip), false));
   }
 });

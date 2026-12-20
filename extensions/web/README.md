@@ -70,8 +70,9 @@ Nothing is contacted at startup, and both tools refuse to run when `PI_OFFLINE` 
 that from becoming a way into your own network, it:
 
 - **refuses non-public addresses** (loopback, RFC 1918, link-local including cloud metadata
-  `169.254.169.254`, CGNAT, multicast, reserved, and their IPv6 and IPv4-mapped forms) unless
-  `fetchAllowPrivate` is on. Every address a host name resolves to is checked when the
+  `169.254.169.254`, CGNAT, multicast, reserved, their IPv6 equivalents, and IPv6 addresses
+  that embed one of them: IPv4-mapped, IPv4-compatible, NAT64 `64:ff9b::/96` and 6to4
+  `2002::/16`) unless `fetchAllowPrivate` is on. Every address a host name resolves to is checked when the
   connection is made, so a name cannot be re-pointed at a private address after a check;
 - **follows redirects only within the same host** (a leading `www.` may differ), up to
   `fetchMaxRedirects`. A redirect to another host is returned to the model as a message naming
