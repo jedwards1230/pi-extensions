@@ -163,27 +163,38 @@ interface Token {
 }
 
 const TAG =
-  /<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<![^>]*>|<\?[\s\S]*?\?>|<(\/?)([a-zA-Z][\w:-]*)((?:\s+[^\s"'>/=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>]+))?)*)\s*(\/?)>/g;
+  /<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<![^>]*>|<\?[^>]*>|<(\/?)([a-zA-Z][\w:-]*)((?:\s+[^\s"'>/=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>]+))?)*)\s*(\/?)>/g;
+
+/** Elements whose content is raw text up to their end tag (HTML's raw-text and RCDATA elements). */
+const RAW_TEXT = new Set(["script", "style", "textarea", "title", "xmp", "noembed", "noframes"]);
 
 function tokenize(html: string): Token[] {
   const tokens: Token[] = [];
+  const text = (t: string) => tokens.push({ kind: "text", name: "", attrs: "", text: t, selfClosing: false });
+  const re = new RegExp(TAG.source, "g");
   let last = 0;
-  for (const m of html.matchAll(TAG)) {
-    const index = m.index ?? 0;
-    if (index > last)
-      tokens.push({ kind: "text", name: "", attrs: "", text: html.slice(last, index), selfClosing: false });
+  for (let m = re.exec(html); m !== null; m = re.exec(html)) {
+    const index = m.index;
+    if (index > last) text(html.slice(last, index));
     last = index + m[0].length;
     if (m[2] === undefined) continue; // comment, doctype, CDATA, processing instruction
-    tokens.push({
-      kind: m[1] ? "close" : "open",
-      name: m[2].toLowerCase(),
-      attrs: m[3] ?? "",
-      text: "",
-      selfClosing: m[4] === "/",
-    });
+    const name = m[2].toLowerCase();
+    const open = !m[1];
+    tokens.push({ kind: open ? "open" : "close", name, attrs: m[3] ?? "", text: "", selfClosing: m[4] === "/" });
+    // A <script> or <style> body is not markup: a "<template>" in a JS string or a "<percentage>"
+    // in CSS must not open elements, or the skip depth of an enclosing element goes wrong.
+    if (open && m[4] !== "/" && RAW_TEXT.has(name)) {
+      const close = new RegExp(`</${name}\\s*>`, "ig");
+      close.lastIndex = last;
+      const end = close.exec(html);
+      const stop = end ? end.index : html.length;
+      if (stop > last) text(html.slice(last, stop));
+      if (end) tokens.push({ kind: "close", name, attrs: "", text: "", selfClosing: false });
+      last = end ? end.index + end[0].length : html.length;
+      re.lastIndex = last;
+    }
   }
-  if (last < html.length)
-    tokens.push({ kind: "text", name: "", attrs: "", text: html.slice(last), selfClosing: false });
+  if (last < html.length) text(html.slice(last));
   return tokens;
 }
 

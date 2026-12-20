@@ -23,6 +23,8 @@ export interface WebConfig {
   braveApiKeyFile?: string;
   /** Order in which configured backends are tried; the next is used when one fails. */
   backends: Backend[];
+  /** When a backend returns no usable results, try the next configured backend. */
+  fallbackOnEmpty: boolean;
   /** Upper bound on results per search, and the default count. */
   maxResults: number;
   /** Timeout for one search request. */
@@ -55,6 +57,7 @@ export const DEFAULTS = {
   braveBaseUrl: "https://api.search.brave.com/res/v1",
   braveApiKeyEnv: "PI_WEB_BRAVE_API_KEY",
   backends: ["searxng", "brave"] as Backend[],
+  fallbackOnEmpty: true,
   maxResults: 10,
   searchTimeoutMs: 10_000,
   search: true,
@@ -75,6 +78,7 @@ export const ENV = {
   braveApiKeyEnv: "PI_WEB_BRAVE_API_KEY_ENV",
   braveApiKeyFile: "PI_WEB_BRAVE_API_KEY_FILE",
   backends: "PI_WEB_BACKENDS",
+  fallbackOnEmpty: "PI_WEB_FALLBACK_ON_EMPTY",
   maxResults: "PI_WEB_MAX_RESULTS",
   searchTimeoutMs: "PI_WEB_SEARCH_TIMEOUT_MS",
   search: "PI_WEB_SEARCH",
@@ -203,6 +207,7 @@ export function resolveConfig(env: Env, settings: unknown): WebConfig {
     braveApiKeyEnv,
     braveApiKeyFile: optStr(pick(env, s, "braveApiKeyFile"), "braveApiKeyFile"),
     backends: backends(pick(env, s, "backends")),
+    fallbackOnEmpty: bool(pick(env, s, "fallbackOnEmpty"), "fallbackOnEmpty", DEFAULTS.fallbackOnEmpty),
     maxResults: int(pick(env, s, "maxResults"), "maxResults", DEFAULTS.maxResults),
     searchTimeoutMs: int(pick(env, s, "searchTimeoutMs"), "searchTimeoutMs", DEFAULTS.searchTimeoutMs),
     search: bool(pick(env, s, "search"), "search", DEFAULTS.search),

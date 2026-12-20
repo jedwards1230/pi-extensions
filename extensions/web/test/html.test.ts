@@ -111,6 +111,27 @@ describe("htmlToMarkdown", () => {
     );
   });
 
+  it("ends a bogus <?…> comment at the first > (MDN's server-rendered markers)", () => {
+    // Regression: `<?>` used to run to the next `?>`, dropping MDN's intro, Syntax and Examples.
+    const html =
+      '<main><h1>Response: json() method</h1><?> <p>Intro text.</p><h2 id="syntax">Syntax</h2>' +
+      '<pre><code>json()</code></pre><h2 id="examples">Examples</h2><p>Example text.</p>' +
+      '<p><a href="/spec">Fetch<?></a></p><h2>Browser compatibility</h2></main>';
+    assert.equal(
+      md(html),
+      "# Response: json() method\n\nIntro text.\n\n## Syntax\n\n```\njson()\n```\n\n## Examples\n\nExample text.\n\n[Fetch](https://example.com/spec)\n\n## Browser compatibility",
+    );
+  });
+
+  it("treats script and style bodies as raw text", () => {
+    // A tag-like string in a script or stylesheet must not open or close elements.
+    const html =
+      '<main><div class="sidebar"><script>const t = "<div><template>";</script><p>chrome</p></div>' +
+      '<style>@property --x{syntax:"<percentage>"}</style><p>kept</p>' +
+      '<template shadowrootmode="open"><script>x = "</template>"</script></template><p>also kept</p></main>';
+    assert.equal(md(html), "kept\n\nalso kept");
+  });
+
   it("tolerates malformed markup", () => {
     assert.equal(md("<p>unclosed <b>bold<p>next"), "unclosed **bold\n\nnext");
     assert.equal(md('<p title="a > b">gt in attr</p>'), "gt in attr");
