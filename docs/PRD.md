@@ -26,7 +26,9 @@ against a pinned Pi release before it ships.
    through Pi's package filter.
 2. **Safe by default.** An extension contacts only endpoints the user configured, never
    follows redirects, never logs or persists secrets or response bodies, and never runs child
-   processes.
+   processes. A tool that exists to read URLs the model chooses (`web_fetch`) is the one
+   exception to the first two, and is fenced instead: no private addresses by default, same-host
+   redirects only, user domain lists, no credentials sent.
 3. **Never degrade Pi.** Startup work is bounded by a timeout, cancellable, skippable by setting,
    and skipped offline (`PI_OFFLINE` / `--offline`). A failing or unreachable dependency leaves Pi
    working with the last known state.

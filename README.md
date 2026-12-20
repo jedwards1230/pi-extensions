@@ -6,6 +6,7 @@ Extensions for the [Pi coding agent](https://pi.dev), one directory per extensio
 | Extension                                 | What it does                                                                                                              |
 | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
 | [`litellm`](extensions/litellm/README.md) | A `litellm` provider that discovers the models your LiteLLM proxy key can use, with metadata, and keeps the list current. |
+| [`web`](extensions/web/README.md)         | `web_search` (your SearXNG, or the Brave Search API) and `web_fetch` (a URL as Markdown) tools.                           |
 
 Each extension's `README.md` describes what it does, what it contacts, and its settings.
 
