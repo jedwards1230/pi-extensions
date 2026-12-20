@@ -39,11 +39,11 @@ registered only when at least one backend is configured.
 
 ### `web_fetch`
 
-| Parameter  | Type                            | Meaning                                             |
-| ---------- | ------------------------------- | --------------------------------------------------- |
-| `url`      | string                          | Absolute `http(s)` URL.                             |
-| `offset`   | integer, default 0              | Character offset into the page text, for paging.    |
-| `maxChars` | integer, 100 to `fetchMaxChars` | Characters in this window. Default `fetchMaxChars`. |
+| Parameter  | Type                                                             | Meaning                                             |
+| ---------- | ---------------------------------------------------------------- | --------------------------------------------------- |
+| `url`      | string                                                           | Absolute `http(s)` URL.                             |
+| `offset`   | integer, default 0                                               | Character offset into the page text, for paging.    |
+| `maxChars` | integer, 100 (or less, if `fetchMaxChars` is) to `fetchMaxChars` | Characters in this window. Default `fetchMaxChars`. |
 
 It returns the final URL, title, content type and up to `fetchMaxChars` characters of text, and
 names the next `offset` when there is more. Fetched pages are cached for `fetchCacheTtlMs`, so

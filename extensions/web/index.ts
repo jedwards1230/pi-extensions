@@ -131,7 +131,7 @@ export function registerWebTools(pi: ExtensionAPI, cfg: WebConfig, env: Env = pr
         offset: Type.Optional(Type.Integer({ minimum: 0, description: "Character offset to start from (default 0)" })),
         maxChars: Type.Optional(
           Type.Integer({
-            minimum: 100,
+            minimum: Math.min(100, cfg.fetchMaxChars),
             maximum: cfg.fetchMaxChars,
             description: `Characters to return in this window (default and maximum ${cfg.fetchMaxChars})`,
           }),

@@ -74,6 +74,17 @@ describe("registerWebTools", () => {
     assert.match(small?.content[0]?.text ?? "", /Showing characters 0-100 of 500\.[\s\S]*offset=100/);
   });
 
+  it("keeps the maxChars schema satisfiable when fetchMaxChars is below 100", () => {
+    const { pi, tools } = fakePi();
+    registerWebTools(pi, resolveConfig({ PI_WEB_FETCH_MAX_CHARS: "50" }, undefined), {});
+    const schema = (
+      tools.get("web_fetch") as unknown as {
+        parameters: { properties: { maxChars: { minimum: number; maximum: number } } };
+      }
+    ).parameters.properties.maxChars;
+    assert.deepEqual([schema.minimum, schema.maximum], [50, 50]);
+  });
+
   it("returns tool errors instead of throwing", async () => {
     const { pi, tools } = fakePi();
     registerWebTools(pi, resolveConfig({ PI_WEB_SEARXNG_URL: "http://127.0.0.1:1" }, undefined), {});
