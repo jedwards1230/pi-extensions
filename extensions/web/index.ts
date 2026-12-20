@@ -129,6 +129,13 @@ export function registerWebTools(pi: ExtensionAPI, cfg: WebConfig, env: Env = pr
       parameters: Type.Object({
         url: Type.String({ minLength: 1, description: "Absolute http(s) URL" }),
         offset: Type.Optional(Type.Integer({ minimum: 0, description: "Character offset to start from (default 0)" })),
+        maxChars: Type.Optional(
+          Type.Integer({
+            minimum: 100,
+            maximum: cfg.fetchMaxChars,
+            description: `Characters to return in this window (default and maximum ${cfg.fetchMaxChars})`,
+          }),
+        ),
       }),
       async execute(_id, params, signal) {
         if (isOffline(env))
@@ -148,7 +155,16 @@ export function registerWebTools(pi: ExtensionAPI, cfg: WebConfig, env: Env = pr
               details: undefined,
             };
           }
-          return { content: text(formatPage(outcome.page, params.offset ?? 0, cfg.fetchMaxChars)), details: undefined };
+          return {
+            content: text(
+              formatPage(
+                outcome.page,
+                params.offset ?? 0,
+                Math.min(params.maxChars ?? cfg.fetchMaxChars, cfg.fetchMaxChars),
+              ),
+            ),
+            details: undefined,
+          };
         } catch (error) {
           return {
             content: text(`web_fetch failed for ${params.url}: ${(error as Error).message}`),

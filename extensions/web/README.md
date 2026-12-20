@@ -25,20 +25,25 @@ pi -p "What changed in the latest Node.js release? Cite sources."
 | `recency`        | `day` \| `week` \| `month` \| `year` | Only recent results (SearXNG `time_range`, Brave `freshness`). |
 
 It returns a numbered list of titles, URLs, snippets and, when the backend knows it, the
-publication date. Domain filters are passed to the backend as `site:` / `-site:` operators
-(`site:` only for a single allowed domain) and applied again to the results. Duplicate URLs and
-non-http(s) results are dropped.
+publication date. Domain filters are applied to the results; a single allowed domain is also
+sent to the backend as a `site:` operator to narrow the search. Blocked domains are never sent as
+`-site:` (many SearXNG engines return nothing for it), only filtered locally, and the result says
+how many results the filters removed. Duplicates are dropped, comparing URLs without the fragment,
+a leading `www.`, a trailing slash, or click-tracking parameters (`utm_*`, `gclid`, `fbclid` and
+similar), as are non-http(s) results.
 
-Backends are tried in `backends` order, skipping any that are not configured; if one fails (HTTP
-error, timeout, bad response), the next is used and the result says so. The tool is registered
-only when at least one backend is configured.
+Backends are tried in `backends` order, skipping any that are not configured. If one fails (HTTP
+error, timeout, bad response) or, with `fallbackOnEmpty`, returns no usable results (an engine may
+not support a filter or the recency), the next is used and the result says so. The tool is
+registered only when at least one backend is configured.
 
 ### `web_fetch`
 
-| Parameter | Type               | Meaning                                          |
-| --------- | ------------------ | ------------------------------------------------ |
-| `url`     | string             | Absolute `http(s)` URL.                          |
-| `offset`  | integer, default 0 | Character offset into the page text, for paging. |
+| Parameter  | Type                            | Meaning                                             |
+| ---------- | ------------------------------- | --------------------------------------------------- |
+| `url`      | string                          | Absolute `http(s)` URL.                             |
+| `offset`   | integer, default 0              | Character offset into the page text, for paging.    |
+| `maxChars` | integer, 100 to `fetchMaxChars` | Characters in this window. Default `fetchMaxChars`. |
 
 It returns the final URL, title, content type and up to `fetchMaxChars` characters of text, and
 names the next `offset` when there is more. Fetched pages are cached for `fetchCacheTtlMs`, so
@@ -105,13 +110,14 @@ not read. Lists are arrays in the settings file and comma-separated in environme
 | `braveApiKeyFile`     | `PI_WEB_BRAVE_API_KEY_FILE`    | (none)                                       | File whose trimmed contents are the Brave key, used when the env var is unset. Read on each search.      |
 | `braveBaseUrl`        | `PI_WEB_BRAVE_BASE_URL`        | `https://api.search.brave.com/res/v1`        | Brave Search API base URL. Contacted only when a Brave key is configured.                                |
 | `backends`            | `PI_WEB_BACKENDS`              | `searxng,brave`                              | Order in which configured backends are tried.                                                            |
+| `fallbackOnEmpty`     | `PI_WEB_FALLBACK_ON_EMPTY`     | `true`                                       | When a backend returns no usable results, try the next configured backend.                               |
 | `maxResults`          | `PI_WEB_MAX_RESULTS`           | `10`                                         | Default and maximum results per search.                                                                  |
 | `searchTimeoutMs`     | `PI_WEB_SEARCH_TIMEOUT_MS`     | `10000`                                      | Timeout for one backend request.                                                                         |
 | `search`              | `PI_WEB_SEARCH`                | `true`                                       | Register `web_search` (when a backend is configured). `true`/`false`/`1`/`0`.                            |
 | `fetch`               | `PI_WEB_FETCH`                 | `true`                                       | Register `web_fetch`.                                                                                    |
 | `fetchTimeoutMs`      | `PI_WEB_FETCH_TIMEOUT_MS`      | `20000`                                      | Timeout for one fetch, redirects included.                                                               |
 | `fetchMaxBytes`       | `PI_WEB_FETCH_MAX_BYTES`       | `5242880` (5 MiB)                            | Largest decompressed body read; longer pages are cut and the result says so.                             |
-| `fetchMaxChars`       | `PI_WEB_FETCH_MAX_CHARS`       | `40000`                                      | Characters of text returned per call.                                                                    |
+| `fetchMaxChars`       | `PI_WEB_FETCH_MAX_CHARS`       | `40000`                                      | Characters of text returned per call: the default and the maximum for `web_fetch`'s `maxChars`.          |
 | `fetchCacheTtlMs`     | `PI_WEB_FETCH_CACHE_TTL_MS`    | `900000` (15 min)                            | How long a fetched page is reused (in memory, per Pi process, at most 50 pages). `0` disables the cache. |
 | `fetchMaxRedirects`   | `PI_WEB_FETCH_MAX_REDIRECTS`   | `5`                                          | Same-host redirects followed. `0` follows none.                                                          |
 | `fetchAllowPrivate`   | `PI_WEB_FETCH_ALLOW_PRIVATE`   | `false`                                      | Let `web_fetch` reach non-public addresses (see above).                                                  |

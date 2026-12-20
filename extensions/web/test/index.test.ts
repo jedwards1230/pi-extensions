@@ -66,6 +66,12 @@ describe("registerWebTools", () => {
 
     const f = await tools.get("web_fetch")?.execute("2", { url: `${web.url}/doc` });
     assert.match(f?.content[0]?.text ?? "", /doc body$/);
+
+    const window = await tools.get("web_fetch")?.execute("3", { url: `${web.url}/doc`, maxChars: 100_000_000 });
+    assert.match(window?.content[0]?.text ?? "", /Length: 8 characters/);
+    web.pages.set("/long", { headers: { "content-type": "text/plain" }, body: "z".repeat(500) });
+    const small = await tools.get("web_fetch")?.execute("4", { url: `${web.url}/long`, maxChars: 100 });
+    assert.match(small?.content[0]?.text ?? "", /Showing characters 0-100 of 500\.[\s\S]*offset=100/);
   });
 
   it("returns tool errors instead of throwing", async () => {

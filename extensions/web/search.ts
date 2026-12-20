@@ -27,8 +27,10 @@ export interface SearchResult {
 export interface SearchOutcome {
   backend: Backend;
   results: SearchResult[];
-  /** Backends that were tried first and failed, with why. */
+  /** Backends that were tried first and failed or came back empty, with why. */
   failures: string[];
+  /** Usable results the domain filters removed from the answering backend's list. */
+  filteredOut: number;
 }
 
 export class SearchError extends Error {
@@ -108,11 +110,14 @@ async function readCapped(res: Response): Promise<string> {
   return Buffer.concat(chunks).toString("utf8");
 }
 
-/** Query text with `site:` operators for the domain filters (results are filtered again after). */
+/**
+ * Query text for the backend. A single allowed domain becomes a `site:` operator, which narrows
+ * the search where engines support it. Blocked domains are filtered locally only: many SearXNG
+ * engines return nothing for `-site:`, which turned blocklists into empty results.
+ */
 export function withSiteOperators(req: SearchRequest): string {
   let q = req.query.trim();
   if (req.allowedDomains.length === 1) q += ` site:${req.allowedDomains[0]}`;
-  for (const d of req.blockedDomains) q += ` -site:${d}`;
   return q;
 }
 
@@ -163,7 +168,8 @@ async function searchBrave(
   signal: AbortSignal,
   fetchFn: FetchFn,
 ): Promise<SearchResult[]> {
-  const params = new URLSearchParams({ q: withSiteOperators(req), count: String(Math.min(20, req.count + 5)) });
+  // Brave's maximum, so local domain filtering and deduplication have room.
+  const params = new URLSearchParams({ q: withSiteOperators(req), count: "20" });
   if (req.recency) params.set("freshness", BRAVE_FRESHNESS[req.recency]);
   const data = await getJson(
     `${cfg.braveBaseUrl}/web/search?${params}`,
@@ -183,28 +189,50 @@ async function searchBrave(
   }));
 }
 
+/** Query parameters that only track the click, ignored when comparing result URLs. */
+const TRACKING_PARAM =
+  /^(utm_[a-z_]+|gclid|gclsrc|dclid|fbclid|msclkid|yclid|twclid|igshid|mc_cid|mc_eid|_hsenc|_hsmi|mkt_tok|ref_src|srsltid)$/i;
+
+/** The URL with its fragment, tracking parameters and trailing slash removed, for deduplication. */
+export function dedupeKey(url: URL): string {
+  const u = new URL(url.toString());
+  u.hash = "";
+  for (const name of [...u.searchParams.keys()]) if (TRACKING_PARAM.test(name)) u.searchParams.delete(name);
+  u.searchParams.sort();
+  return `${u.protocol}//${u.host.toLowerCase().replace(/^www\./, "")}${u.pathname.replace(/\/+$/, "")}${u.search}`;
+}
+
+export interface Filtered {
+  results: SearchResult[];
+  /** Usable results removed by allowedDomains / blockedDomains. */
+  filteredOut: number;
+}
+
 /** Drop unusable, duplicate and filtered results; keep at most `count`. */
-export function filterResults(results: SearchResult[], req: SearchRequest): SearchResult[] {
+export function filterResults(results: SearchResult[], req: SearchRequest): Filtered {
   const seen = new Set<string>();
   const out: SearchResult[] = [];
+  let filteredOut = 0;
   for (const r of results) {
-    let host: string;
+    let u: URL;
     try {
-      const u = new URL(r.url);
-      if (u.protocol !== "http:" && u.protocol !== "https:") continue;
-      host = u.hostname;
+      u = new URL(r.url);
     } catch {
       continue;
     }
-    if (req.allowedDomains.length > 0 && !req.allowedDomains.some((d) => matchesDomain(host, d))) continue;
-    if (req.blockedDomains.some((d) => matchesDomain(host, d))) continue;
-    const key = r.url.replace(/#.*$/, "").replace(/\/$/, "");
+    if (u.protocol !== "http:" && u.protocol !== "https:") continue;
+    const key = dedupeKey(u);
     if (seen.has(key)) continue;
     seen.add(key);
-    out.push({ ...r, title: r.title || r.url });
-    if (out.length >= req.count) break;
+    const host = u.hostname;
+    const allowed = req.allowedDomains.length === 0 || req.allowedDomains.some((d) => matchesDomain(host, d));
+    if (!allowed || req.blockedDomains.some((d) => matchesDomain(host, d))) {
+      filteredOut++;
+      continue;
+    }
+    if (out.length < req.count) out.push({ ...r, title: r.title || r.url });
   }
-  return out;
+  return { results: out, filteredOut };
 }
 
 /** Try each configured backend in order until one answers. */
@@ -216,18 +244,30 @@ export async function search(
   fetchFn: FetchFn = fetch,
 ): Promise<SearchOutcome> {
   const failures: string[] = [];
-  for (const backend of availableBackends(cfg, env)) {
+  const backends = availableBackends(cfg, env);
+  let empty: { outcome: SearchOutcome; note: string } | undefined;
+  for (const [i, backend] of backends.entries()) {
     if (signal.aborted) throw new SearchError("cancelled");
+    let raw: SearchResult[];
     try {
-      let raw: SearchResult[];
       if (backend === "searxng") raw = await searchSearxng(cfg, req, signal, fetchFn);
       else raw = await searchBrave(cfg, req, braveKey(cfg, env) as string, signal, fetchFn);
-      return { backend, results: filterResults(raw, req), failures };
     } catch (error) {
       if (signal.aborted) throw new SearchError("cancelled");
       failures.push(`${backend}: ${(error as Error).message}`);
+      continue;
     }
+    const { results, filteredOut } = filterResults(raw, req);
+    const outcome: SearchOutcome = { backend, results, failures: [...failures], filteredOut };
+    // An empty answer is weak evidence (an engine may not support a filter or the recency), so
+    // the next backend gets a turn unless fallbackOnEmpty is off.
+    if (results.length > 0 || !cfg.fallbackOnEmpty || i === backends.length - 1) return outcome;
+    const note = `${backend}: no results${filteredOut > 0 ? ` (${filteredOut} removed by domain filters)` : ""}`;
+    empty ??= { outcome, note };
+    failures.push(note);
   }
+  // Every later backend failed: answer with the first empty result, reporting the others' errors.
+  if (empty) return { ...empty.outcome, failures: failures.filter((f) => f !== empty?.note) };
   if (failures.length === 0) throw new SearchError("no search backend is configured");
   throw new SearchError(`every search backend failed (${failures.join("; ")})`);
 }
@@ -236,6 +276,11 @@ export async function search(
 export function formatResults(req: SearchRequest, outcome: SearchOutcome): string {
   const lines = [`Search results for "${req.query}" (via ${outcome.backend}):`];
   if (outcome.failures.length > 0) lines.push(`(fell back after: ${outcome.failures.join("; ")})`);
+  if (outcome.filteredOut > 0) {
+    lines.push(
+      `(${outcome.filteredOut} other result${outcome.filteredOut === 1 ? " was" : "s were"} removed by the domain filters)`,
+    );
+  }
   if (outcome.results.length === 0) {
     lines.push("", "No results.");
     return lines.join("\n");
