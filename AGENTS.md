@@ -55,7 +55,11 @@ not memory. Source: [`badlogic/pi-mono`](https://github.com/badlogic/pi-mono); d
    real deployment, in code, tests, docs, or commit messages. Examples use `example.com` and
    `localhost`.
 2. **An extension contacts only the endpoints its user configured.** No third-party catalogs,
-   telemetry, or defaults that point at a real host. Redirects are refused.
+   telemetry, or defaults that point at a real host, except a service's own API host, contacted
+   only once the user turns that service on (e.g. by giving its key). Redirects are refused. The one
+   exception is a tool whose job is to reach URLs the model picks (`web_fetch`): it refuses
+   non-public addresses by default (checked at connect time), follows redirects only within a host,
+   honors user domain lists, and sends no credentials.
 3. **Secrets never leave the request.** Keys and response bodies are never logged, persisted by
    the extension, or included in errors.
 4. **Startup is bounded.** Network work on Pi's startup path has an explicit timeout, honors the
