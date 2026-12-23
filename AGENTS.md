@@ -1,6 +1,6 @@
-# AGENTS.md
+# pi-extensions
 
-Build, test, and lint commands live in [CONTRIBUTING.md](CONTRIBUTING.md).
+@CONTRIBUTING.md
 
 ## What this is
 
