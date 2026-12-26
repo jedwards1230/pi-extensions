@@ -81,6 +81,17 @@ describe("createLiteLLMProvider", () => {
   const make = (env: Record<string, string | undefined> = {}, withSeed?: LiteLLMModel[]) =>
     createLiteLLMProvider(cfgFor(env), { env: envFor(env), seed: withSeed });
 
+  /** pi-ai's own Models around the provider, as in Pi, with an in-memory models-store.json. */
+  const piModels = (provider: Provider, modelsStore: InMemoryModelsStore) => {
+    const env: Record<string, string | undefined> = envFor();
+    const models = createModels({
+      modelsStore,
+      authContext: { env: async (name) => env[name], fileExists: async () => false },
+    });
+    models.setProvider(provider);
+    return { models, ids: () => models.getModels(provider.id).map((m) => m.id) };
+  };
+
   it("lists the seed as soon as the provider exists, before any refresh", () => {
     const p = make({}, seed);
     assert.deepEqual(
@@ -192,15 +203,7 @@ describe("createLiteLLMProvider", () => {
 
     it("ignores a refresh that Pi superseded or cancelled (pi-ai's own Models)", async () => {
       const store = new InMemoryModelsStore();
-      const models = createModels({
-        modelsStore: store,
-        authContext: {
-          env: async (name) => envFor()[name as keyof ReturnType<typeof envFor>],
-          fileExists: async () => false,
-        },
-      });
-      models.setProvider(make({}, seed));
-      const ids = () => models.getModels("litellm").map((m) => m.id);
+      const { models, ids } = piModels(make({}, seed), store);
       await models.refresh({ allowNetwork: false });
 
       mock.options.delayMs = 200;
@@ -228,6 +231,21 @@ describe("createLiteLLMProvider", () => {
     await h.refresh({ allowNetwork: false, stored: stale() });
     assert.deepEqual(h.ids(), ["removed-model"]);
     assert.equal(mock.requests.length, 0);
+  });
+
+  it("restores the saved list when there is no seed and the first network refresh fails", async () => {
+    const store = new InMemoryModelsStore();
+    await store.write("litellm", stale());
+    const { models, ids } = piModels(make(), store);
+    mock.options.modelsStatus = 503;
+    try {
+      // Relies on Models.refresh running the cache-only phase before the network one.
+      const { errors } = await models.refresh();
+      assert.match(String(errors.get("litellm")), /HTTP 503/);
+      assert.deepEqual(ids(), ["removed-model"]);
+    } finally {
+      mock.options.modelsStatus = undefined;
+    }
   });
 
   it("refreshes over the network when Pi allows it, with the resolved credential", async () => {
