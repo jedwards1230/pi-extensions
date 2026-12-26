@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
-import { after, before, describe, it } from "node:test";
-import type { ModelsPublication, ModelsStoreEntry, Provider, RefreshModelsContext } from "@earendil-works/pi-ai";
+import { after, afterEach, before, beforeEach, describe, it } from "node:test";
+import {
+  createModels,
+  InMemoryModelsStore,
+  type ModelsPublication,
+  type ModelsStoreEntry,
+  type Provider,
+  type RefreshModelsContext,
+} from "@earendil-works/pi-ai";
 import { resolveConfig } from "../config.ts";
 import { discover, type LiteLLMModel } from "../discover.ts";
 import { createLiteLLMProvider, resolveKey } from "../provider.ts";
@@ -113,7 +120,7 @@ describe("createLiteLLMProvider", () => {
     assert.equal(h.persisted.length, 1);
   });
 
-  it("a network refresh still updates the list on top of the seed", async () => {
+  it("a network refresh adds models that were not in the seed", async () => {
     const h = harness(
       make(
         {},
@@ -122,6 +129,97 @@ describe("createLiteLLMProvider", () => {
     );
     await h.refresh({ allowNetwork: true, credential: { type: "api_key", key: KEY } });
     assert.deepEqual(h.ids(), ["alpha", "beta"]);
+  });
+
+  describe("a model dropped from LiteLLM while Pi runs", () => {
+    const network = { allowNetwork: true, credential: { type: "api_key", key: KEY } } as const;
+    const both = [{ id: "alpha" }, { id: "beta" }];
+    const savedIds = (entry: ModelsStoreEntry | null | undefined) => entry?.models.map((m) => m.id);
+    beforeEach(() => {
+      mock.options.models = [{ id: "alpha" }, { id: "gamma" }];
+    });
+    afterEach(() => {
+      mock.options.models = both;
+      mock.options.modelsStatus = undefined;
+      mock.options.modelsBody = undefined;
+      mock.options.delayMs = undefined;
+    });
+
+    it("disappears at the next refresh even if it was in the seed, and stays gone", async () => {
+      const h = harness(make({}, seed));
+      await h.refresh({ allowNetwork: false });
+      await h.refresh(network);
+      assert.deepEqual(h.ids(), ["alpha", "gamma"]);
+      assert.deepEqual(savedIds(h.persisted.at(-1)), ["alpha", "gamma"]);
+      await h.refresh({ allowNetwork: false, stored: h.persisted.at(-1) as ModelsStoreEntry });
+      assert.deepEqual(h.ids(), ["alpha", "gamma"]);
+    });
+
+    it("does not come back through a late save of the seed", async () => {
+      const h = harness(make({}, seed));
+      await h.refresh(network); // the seed was never saved
+      await h.refresh({ allowNetwork: false });
+      assert.deepEqual(h.ids(), ["alpha", "gamma"]);
+      assert.deepEqual(h.persisted.map(savedIds), [["alpha", "gamma"]]);
+    });
+
+    it("comes back when LiteLLM serves it again", async () => {
+      const h = harness(make({}, seed));
+      await h.refresh(network);
+      mock.options.models = both;
+      await h.refresh(network);
+      assert.deepEqual(h.ids(), ["alpha", "beta"]);
+    });
+
+    it("stays when the refresh fails or the answer is not a model list", async () => {
+      const h = harness(make({}, seed));
+      mock.options.modelsStatus = 503;
+      await assert.rejects(h.refresh(network), /HTTP 503/);
+      mock.options.modelsStatus = undefined;
+      mock.options.modelsBody = { status: "starting" };
+      await assert.rejects(h.refresh(network), /not a model list/);
+      assert.deepEqual(h.ids(), ["alpha", "beta"]);
+      assert.equal(h.persisted.length, 0);
+    });
+
+    it("empties the list when LiteLLM says the key has no models", async () => {
+      const h = harness(make({}, seed));
+      mock.options.models = [];
+      await h.refresh(network);
+      assert.deepEqual(h.ids(), []);
+      assert.deepEqual(savedIds(h.persisted.at(-1)), []);
+    });
+
+    it("ignores a refresh that Pi superseded or cancelled (pi-ai's own Models)", async () => {
+      const store = new InMemoryModelsStore();
+      const models = createModels({
+        modelsStore: store,
+        authContext: {
+          env: async (name) => envFor()[name as keyof ReturnType<typeof envFor>],
+          fileExists: async () => false,
+        },
+      });
+      models.setProvider(make({}, seed));
+      const ids = () => models.getModels("litellm").map((m) => m.id);
+      await models.refresh({ allowNetwork: false });
+
+      mock.options.delayMs = 200;
+      mock.requests.length = 0;
+      const superseded = models.refresh();
+      while (mock.requests.length === 0) await new Promise((r) => setTimeout(r, 5));
+      await models.refresh({ allowNetwork: false });
+      await superseded;
+      assert.deepEqual(ids(), ["alpha", "beta"], "superseded");
+
+      const { aborted } = await models.refresh({ signal: AbortSignal.timeout(50) });
+      assert.equal(aborted, true);
+      assert.deepEqual(ids(), ["alpha", "beta"], "cancelled");
+      assert.deepEqual(savedIds(await store.read("litellm")), ["alpha", "beta"]);
+
+      await models.refresh();
+      assert.deepEqual(ids(), ["alpha", "gamma"], "completed");
+      assert.deepEqual(savedIds(await store.read("litellm")), ["alpha", "gamma"]);
+    });
   });
 
   it("restores the saved list without a request when there is no seed", async () => {

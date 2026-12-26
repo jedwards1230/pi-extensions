@@ -29,7 +29,7 @@ not memory. Source: [`badlogic/pi-mono`](https://github.com/badlogic/pi-mono); d
   `refreshModels({ allowNetwork: false })` once per provider registration plus once more, each
   aborting the previous, and does not wait for a superseded one. Anything published or persisted
   from those calls can be lost. Do startup network work in the async extension factory (Pi
-  awaits it) and expose the result as the provider's static `models`; treat `publish({ persist })`
+  awaits it) and make the result the provider's initial list; treat `publish({ persist })`
   as best effort. See `extensions/litellm/seed.ts` and `provider.ts`.
 - **`pi -p` and `pi --list-models` never refresh from the network.** Only interactive mode
   (startup, `/model`) and RPC mode do; `pi update --models` doesn't load extensions. Anything a
@@ -41,8 +41,10 @@ not memory. Source: [`badlogic/pi-mono`](https://github.com/badlogic/pi-mono); d
 - **A `models.json` `providers.<id>` entry overrides an extension provider of the same id**
   (its `baseUrl` wins and its `models` mix in). Consumers migrating from a static setup must
   delete it.
-- **`createProvider` merges the saved list over `models`.** Static `models` plus a cache-only
-  restore keeps stale saved ids; skip the restore when the static list is authoritative.
+- **`createProvider` can't drop a static model.** It merges saved and fetched lists over its
+  `models`, so anything passed there stays listed until Pi restarts. When the service decides what
+  exists, keep the list in the extension: change it in `ctx.publish({ update })` and return it from
+  `getModels()`. See `extensions/litellm/provider.ts`.
 - **Host packages are peers.** `@earendil-works/*` go in `peerDependencies: "*"` and pinned
   `devDependencies`, never `dependencies` (a second copy breaks Pi's module mapping). Bump the
   pinned version by hand and rerun the smoke test.
