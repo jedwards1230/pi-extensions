@@ -45,7 +45,16 @@ out (LiteLLM down, slow, no key yet), Pi uses the saved list unchanged. The seed
 headless runs see whatever the last interactive or RPC refresh saved).
 
 The seed uses a key saved with `/login` if it is a plain key, otherwise the environment variable
-(see Authentication for which stored keys count as plain). Interactive and RPC refreshes then update the list as usual.
+(see Authentication for which stored keys count as plain).
+
+Each successful interactive or RPC refresh also **replaces** the list, so a model removed from your
+key leaves `/model` at the next refresh, without restarting Pi:
+
+- If LiteLLM is down, answers with an error or something that isn't a model list, or Pi cancels
+  the refresh, the current list stays.
+- If LiteLLM answers with an empty list, the key has no models, and the list becomes empty.
+- If the model you are using is removed, Pi keeps it selected and keeps sending requests to it, so
+  LiteLLM decides whether they work. Pick another in `/model`.
 
 On a fresh install with the seed off, the list is empty until the first interactive or RPC
 refresh.

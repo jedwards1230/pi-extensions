@@ -36,9 +36,8 @@ npm run tui:check
 ```
 
 This needs `tmux` and takes a few seconds. It runs the steps below on its own tmux socket, prints
-the screen at each one, and ends with `OK: the request after the switch used gamma`. If something
-it expects doesn't appear within 30 seconds, it prints the screen it was looking at and exits
-non-zero.
+the screen at each one, and ends with a line starting `OK:`. If something it expects doesn't appear
+within 30 seconds, it prints the screen it was looking at and exits non-zero.
 
 ### By hand
 
@@ -84,11 +83,15 @@ Pi exits.
    The last `/v1/chat/completions` request has `"model":"gamma"`; the first one has
    `"model":"alpha"`.
 
-7. Press Ctrl+D to quit.
+7. Drop a model:
 
-Test with added models. A model that was in the list when Pi started and is then dropped stays in
-`/model` until Pi restarts, because the startup seed is the provider's baseline list and Pi merges
-refreshed models over it.
+   ```bash
+   curl -X PUT http://127.0.0.1:4010/mock/models -d '["alpha","gamma"]'
+   ```
+
+   Open `/model` once more: `beta` is gone, and `gamma` still has the check mark. Press Escape.
+
+8. Press Ctrl+D to quit.
 
 Pi downloads `fd` and `ripgrep` from GitHub when they aren't on `PATH`. Neither is needed here, and
 the check passes with no network.

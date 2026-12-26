@@ -27,6 +27,8 @@ export interface MockOptions {
   delayMs?: number;
   /** Force a status code for /models. */
   modelsStatus?: number;
+  /** Answer /models with this JSON and status 200 instead of the model list. */
+  modelsBody?: unknown;
   /** Force a status code for /model/info. */
   infoStatus?: number;
   /** Redirect /models to this URL. */
@@ -178,6 +180,7 @@ export async function startMock(options: MockOptions): Promise<MockServer> {
         return res.end();
       }
       if (options.modelsStatus) return json(res, options.modelsStatus, { error: { message: "forced" } });
+      if (options.modelsBody !== undefined) return json(res, 200, options.modelsBody);
       const ids = [...options.models.map((m) => m.id), ...(options.extraIds ?? [])];
       return json(res, 200, {
         object: "list",

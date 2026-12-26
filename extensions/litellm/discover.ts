@@ -94,12 +94,11 @@ const perMillion = (v: unknown): number => {
   return Math.round(n * 1e6 * 1e6) / 1e6;
 };
 
-function dataArray(payload: unknown): unknown[] {
-  if (typeof payload === "object" && payload !== null && Array.isArray((payload as { data?: unknown }).data)) {
-    return (payload as { data: unknown[] }).data;
-  }
-  return [];
+function hasDataArray(payload: unknown): payload is { data: unknown[] } {
+  return typeof payload === "object" && payload !== null && Array.isArray((payload as { data?: unknown }).data);
 }
+
+const dataArray = (payload: unknown): unknown[] => (hasDataArray(payload) ? payload.data : []);
 
 /** model_name → model_info. First entry wins (LiteLLM lists one row per deployment). */
 export function indexModelInfo(payload: unknown): Map<string, ModelInfo> {
@@ -161,8 +160,9 @@ export function selectIds(ids: string[], cfg: LiteLLMConfig): string[] {
 }
 
 /**
- * Fetch and map the key's models. `/models` failing is fatal; `/model/info` failing
- * (older proxies, keys without access) only drops metadata.
+ * Fetch and map the key's models. `/models` failing is fatal, and so is an answer that isn't a
+ * list: callers replace what they have with the result, so only a real empty list may return [].
+ * `/model/info` failing (older proxies, keys without access) only drops metadata.
  */
 export async function discover(
   cfg: LiteLLMConfig,
@@ -177,6 +177,9 @@ export async function discover(
       return undefined;
     }),
   ]);
+  if (!hasDataArray(list)) {
+    throw new DiscoveryError(`LiteLLM ${new URL(`${cfg.baseUrl}/models`).pathname}: not a model list`);
+  }
   const meta = indexModelInfo(info);
   return selectIds(listModelIds(list), cfg).map((id) => toModel(id, meta.get(id), cfg));
 }

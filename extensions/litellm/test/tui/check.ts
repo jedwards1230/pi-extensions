@@ -1,7 +1,8 @@
 /**
  * The `/model` walkthrough in docs/TESTING.md, driven through tmux: start Pi's interactive UI
- * (run.ts), change what the mock serves, reopen /model, pick a new model, and confirm the next
- * request uses it. Prints the screen at each step. Not part of CI.
+ * (run.ts), change what the mock serves, reopen /model, pick a new model, confirm the next request
+ * uses it, then drop a model and confirm /model no longer lists it. Prints the screen at each step.
+ * Not part of CI.
  *
  * Needs tmux. It runs on a private tmux socket and touches no other tmux session.
  *
@@ -67,6 +68,17 @@ async function chat(prompt: string): Promise<unknown> {
   return (request.body as { model?: unknown }).model;
 }
 
+/** Change the models the mock serves. */
+async function serve(...ids: string[]): Promise<void> {
+  const res = await fetch(`${control}/models`, { method: "PUT", body: JSON.stringify(ids) });
+  assert.equal(res.status, 200);
+}
+
+async function closeModelSelector(): Promise<void> {
+  press("Escape");
+  await until("/model to close", () => !/Enter to select/.test(screen()));
+}
+
 async function openModelSelector(what: string, ...patterns: RegExp[]): Promise<string> {
   type("/model");
   await until("/model in the editor", () => /^\/model/m.test(screen()));
@@ -92,19 +104,25 @@ try {
     / beta \[litellm\]/,
   );
   assert.doesNotMatch(before, /gamma/);
-  press("Escape");
-  await until("/model to close", () => !/Enter to select/.test(screen()));
+  await closeModelSelector();
 
-  const put = await fetch(`${control}/models`, { method: "PUT", body: JSON.stringify(["alpha", "beta", "gamma"]) });
-  assert.equal(put.status, 200);
-
+  await serve("alpha", "beta", "gamma");
   await openModelSelector("/model lists the new model", / gamma \[litellm\]/);
   type("gamma");
   await see("the filter highlights it", /→ +gamma \[litellm\]/);
   press("Enter");
   await see("Pi switched to it", /Model: gamma/, /\(auto\) +gamma\s*$/);
   assert.equal(await chat("second prompt"), "gamma");
-  console.log("\nOK: the request after the switch used gamma");
+
+  await serve("alpha", "gamma");
+  const after = await openModelSelector(
+    "/model without the dropped model",
+    /✓ gamma \[litellm\]/,
+    / alpha \[litellm\]/,
+  );
+  assert.doesNotMatch(after, /beta/, "beta was dropped from the mock but /model still lists it");
+  await closeModelSelector();
+  console.log("\nOK: /model followed the mock's list, and the request after the switch used gamma");
 
   press("C-d");
   await until("Pi to exit", () => tmux("display-message", "-p", "#{pane_dead}").trim() === "1");
