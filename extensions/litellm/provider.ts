@@ -67,8 +67,10 @@ export function createLiteLLMProvider(cfg: LiteLLMConfig, deps: ProviderDeps = {
 
   /**
    * Cache-only phase: the only one `pi -p` and `--list-models` run. pi-ai's Models.refresh also runs
-   * it before every network phase, so a failed first fetch still leaves the saved list. Without a seed, restore the saved list. With one, the list in memory is newer
-   * than the saved one, so leave it alone, and save the seed for a later run that can't reach LiteLLM.
+   * it before every network phase, so a failed first fetch still leaves the saved list.
+   *
+   * Without a seed, restore the saved list. With one, the list in memory is newer than the saved
+   * one, so leave it alone, and save the seed for a later run that can't reach LiteLLM.
    */
   async function restore(ctx: RefreshModelsContext): Promise<void> {
     if (!deps.seed) {
