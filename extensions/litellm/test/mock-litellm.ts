@@ -1,6 +1,10 @@
 /**
  * In-process mock of the LiteLLM proxy endpoints the extension and Pi use.
- * Used by unit tests (via fetch) and the smoke test (via a real `pi` process).
+ * Used by unit tests (via fetch), the smoke test (via a real `pi` process), and the TUI run
+ * (test/tui/), which changes the model list from another terminal through the control routes:
+ *
+ *   PUT /mock/models    JSON array of ids; replaces the served list (metadata is dropped)
+ *   GET /mock/requests  every request recorded so far, control routes excluded, keys omitted
  */
 
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -15,6 +19,8 @@ export interface MockModel {
 export interface MockOptions {
   key: string;
   models: MockModel[];
+  /** Port to listen on. Default: any free port. */
+  port?: number;
   /** Extra ids returned by /models without metadata (e.g. wildcard expansions). */
   extraIds?: string[];
   /** Milliseconds to delay /models and /model/info. */
@@ -125,6 +131,23 @@ export async function startMock(options: MockOptions): Promise<MockServer> {
   const server = createServer(async (req, res) => {
     const path = new URL(req.url ?? "/", "http://mock").pathname;
     const body = req.method === "POST" ? await readBody(req) : undefined;
+
+    if (req.method === "PUT" && path === "/mock/models") {
+      const ids = await readBody(req);
+      if (!Array.isArray(ids) || !ids.every((id) => typeof id === "string" && id !== "")) {
+        return json(res, 400, { error: { message: "expected a JSON array of model ids" } });
+      }
+      options.models = ids.map((id) => ({ id }));
+      return json(res, 200, { models: ids });
+    }
+    if (req.method === "GET" && path === "/mock/requests") {
+      return json(
+        res,
+        200,
+        requests.map(({ method, path, body }) => ({ method, path, body })),
+      );
+    }
+
     const authorization = req.headers.authorization;
     const apiKey = req.headers["x-api-key"] as string | undefined;
     requests.push({ method: req.method ?? "", path, authorization, apiKey, body });
@@ -180,7 +203,10 @@ export async function startMock(options: MockOptions): Promise<MockServer> {
     }
     return json(res, 404, { error: { message: `no route ${req.method} ${path}` } });
   });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(options.port ?? 0, "127.0.0.1", resolve);
+  });
   const { port } = server.address() as AddressInfo;
   const url = `http://127.0.0.1:${port}`;
   return {

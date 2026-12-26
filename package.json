@@ -27,6 +27,8 @@
     "format": "biome check --write .",
     "test": "node --test --test-reporter=spec \"extensions/*/test/*.test.ts\"",
     "smoke": "node --test --test-reporter=spec --test-concurrency=1 \"extensions/*/test/smoke/*.smoke.ts\"",
+    "tui": "node extensions/litellm/test/tui/run.ts",
+    "tui:check": "node extensions/litellm/test/tui/check.ts",
     "check": "npm run typecheck && npm run lint && npm test"
   },
   "peerDependencies": {
