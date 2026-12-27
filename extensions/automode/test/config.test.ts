@@ -60,6 +60,7 @@ describe("config", () => {
     ["no baseUrl", { chat: { model: "m" } }],
     ["no chat model", { baseUrl: "https://llm.example.com" }],
     ["a non-http URL", { ...minimal, baseUrl: "file:///etc/passwd" }],
+    ["cleartext remote URL", { ...minimal, baseUrl: "http://llm.example.com/v1" }],
     ["credentials in the URL", { ...minimal, baseUrl: "https://a:b@llm.example.com" }],
     ["an unknown setting", { ...minimal, onstop: "ask" }],
     ["an unknown nested setting", { ...minimal, judge: { threshold: 0.5 } }],

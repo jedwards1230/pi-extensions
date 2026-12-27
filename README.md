@@ -10,6 +10,9 @@ Extensions for the [Pi coding agent](https://pi.dev), one directory per extensio
 
 Each extension's `README.md` describes what it does, what it contacts, and its settings.
 
+The [omp auto-mode extension](extensions/automode/README.md) is loaded separately by Oh My Pi;
+it is not part of Pi's package glob.
+
 ## Install
 
 Pin a release tag (see [Releases](https://github.com/jedwards1230/pi-extensions/releases)):

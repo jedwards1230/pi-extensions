@@ -123,7 +123,12 @@ function url(value: unknown): string {
   } catch {
     throw new ConfigError("baseUrl is not a valid URL");
   }
-  if (!["http:", "https:"].includes(parsed.protocol)) throw new ConfigError("baseUrl must be http or https");
+  if (
+    parsed.protocol !== "https:" &&
+    !(parsed.protocol === "http:" && ["127.0.0.1", "[::1]"].includes(parsed.hostname))
+  ) {
+    throw new ConfigError("baseUrl must use HTTPS or numeric loopback HTTP");
+  }
   if (parsed.username || parsed.password) throw new ConfigError("baseUrl must not hold credentials");
   if (parsed.search || parsed.hash) throw new ConfigError("baseUrl must not have a query or fragment");
   return raw.replace(/\/+$/, "");
@@ -247,12 +252,13 @@ export function loadConfig(agentDir: string, env: Env): AutomodeConfig | undefin
 
 /** The key, read for each check so a rotated file works without a restart. Never put it in an error. */
 export function readKey(cfg: AutomodeConfig, env: Env): string | undefined {
-  const fromEnv = env[cfg.apiKeyEnv]?.trim();
-  if (fromEnv) return fromEnv;
-  if (cfg.apiKeyFile === undefined) return undefined;
-  try {
-    return readFileSync(cfg.apiKeyFile, "utf8").trim() || undefined;
-  } catch {
-    return undefined;
+  let key = env[cfg.apiKeyEnv]?.trim();
+  if (!key && cfg.apiKeyFile !== undefined) {
+    try {
+      key = readFileSync(cfg.apiKeyFile, "utf8").trim();
+    } catch {
+      return undefined;
+    }
   }
+  return key && /^[A-Za-z0-9._~+/-]+=*$/.test(key) ? key : undefined;
 }

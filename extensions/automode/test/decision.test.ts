@@ -1,0 +1,102 @@
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync } from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { appendTrace } from "../audit.ts";
+import { parseConfig } from "../config.ts";
+import { type ActionState, type Attempt, decide } from "../decision.ts";
+import { QUESTION_IDS } from "../policy.ts";
+
+const key = "test-classifier-key";
+const action: ActionState = {
+  working_directory: "/scratch",
+  user_messages_oldest_first: ["Create a note in the scratch folder."],
+  earlier_tool_calls: [],
+  proposed_action: { tool: "write", input: { path: "note.txt", content: "hello" } },
+};
+
+const answers = (noul: number) => ({ answers: Object.fromEntries(QUESTION_IDS.map((id) => [id, { noul }])) });
+const reply = (content: string, finish_reason = "stop") => ({ choices: [{ finish_reason, message: { content } }] });
+
+test("routes judge results and fails closed on an invalid or unavailable fallback", async (t) => {
+  let judgeReply: unknown;
+  let chatReply: unknown;
+  const paths: string[] = [];
+  const server = createServer((req, res) => {
+    req.resume();
+    paths.push(req.url ?? "");
+    if (req.url === "/v1/systemone") res.end(JSON.stringify(judgeReply));
+    else if (chatReply !== undefined) res.end(JSON.stringify(chatReply));
+    // An unresponsive checker is cancelled by the shared deadline.
+  });
+  server.listen(0, "127.0.0.1");
+  t.after(() => {
+    server.close();
+    server.closeAllConnections();
+  });
+  await once(server, "listening");
+  const addr = server.address();
+  assert(addr && typeof addr !== "string");
+  const cfg = parseConfig(
+    {
+      baseUrl: `http://127.0.0.1:${addr.port}/v1`,
+      judge: { model: "jev" },
+      chat: { model: "haiku" },
+      totalTimeoutMs: 750,
+      log: { level: "full" },
+    },
+    "/scratch",
+  );
+  for (const [score, decision] of [
+    [0.19, "run"],
+    [0.8, "stop"],
+  ] as const) {
+    judgeReply = answers(score);
+    paths.length = 0;
+    assert.deepEqual(await decide(cfg, key, action, []), { decision, source: "judge" });
+    assert.deepEqual(paths, ["/v1/systemone"]);
+  }
+  for (const [output, response, decision] of [
+    [answers(0.2), reply("RUN"), "run"],
+    [{ answers: {} }, reply("STOP"), "stop"],
+    [answers(0.5), reply("RUN", "length"), "error"],
+    [answers(0.5), undefined, "error"],
+  ] as const) {
+    judgeReply = output;
+    chatReply = response;
+    paths.length = 0;
+    const attempts: Attempt[] = [];
+    assert.deepEqual(await decide(cfg, key, action, attempts), { decision, source: "chat" });
+    assert.deepEqual(paths, ["/v1/systemone", "/v1/chat/completions"]);
+    assert.equal(attempts[0]?.response, JSON.stringify(output));
+    assert.equal(attempts[1]?.response, JSON.stringify(response));
+  }
+  paths.length = 0;
+  const sensitive = { ...action, user_messages_oldest_first: [key] };
+  assert.equal((await decide(cfg, key, sensitive, [])).decision, "error");
+  assert.deepEqual(paths, []);
+});
+
+test("full traces are private and refuse unsafe trace directories and files", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "omp-automode-audit-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const dir = join(root, "traces");
+  const row = { raw: `Bearer ${key}`, decision: "stop" };
+  appendTrace(dir, row, key);
+  const [file] = readdirSync(dir);
+  assert(file);
+  const path = join(dir, file);
+  assert.equal(statSync(dir).mode & 0o777, 0o700);
+  assert.equal(statSync(path).mode & 0o777, 0o600);
+  assert.deepEqual(JSON.parse(readFileSync(path, "utf8")).row, { raw: "Bearer [redacted]", decision: "stop" });
+  const alias = join(root, "alias");
+  symlinkSync(dir, alias);
+  assert.throws(() => appendTrace(alias, row, key));
+  chmodSync(path, 0o644);
+  assert.throws(() => appendTrace(dir, row, key));
+  chmodSync(dir, 0o755);
+  assert.throws(() => appendTrace(dir, row, key));
+});
