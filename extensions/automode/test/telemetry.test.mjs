@@ -40,8 +40,8 @@ async function fixture() {
   const ompLog = join(home, ".omp/agent/automode-log/omp.jsonl");
   for (const path of [piLog, memoryLog, ompLog]) await mkdir(dirname(path), { recursive: true });
   const lines = [];
-  const open = () =>
-    openCollector({ home, state, runtime }, (line) => {
+  const open = (options) =>
+    openCollector({ home, state, runtime, ...options }, (line) => {
       lines.push(line);
     });
   const drain = () =>
@@ -263,6 +263,72 @@ test("keeps the offset of a file while it has a second hard link", async (t) => 
   await appendFile(f.memoryLog, jsonl(pi("read-only", "allow")));
   await collector.poll();
   assert.deepEqual(f.drain(), [decision("pi", "allow", "local")]);
+});
+
+test("stamps installed versions, omp's own policy hash and checker models", async (t) => {
+  const f = await fixture();
+  t.after(() => rm(f.home, { recursive: true, force: true }));
+  const versions = join(f.home, "versions.json");
+  const piVersions = { harness: "1.2.3", extension: "0.4.0", policy: "0a1b2c3d" };
+  const ompVersions = { harness: "5.6.7", extension: "abcdef0" };
+  await writeFile(versions, JSON.stringify({ pi: piVersions, omp: ompVersions, other: { harness: "private" } }));
+  const collector = await f.open({ versions });
+  t.after(() => collector.close());
+  await collector.poll();
+  assert.deepEqual(f.drain(), [
+    heartbeat,
+    { runtime, kind: "version", agent: "pi", ...piVersions },
+    { runtime, kind: "version", agent: "omp", ...ompVersions },
+  ]);
+
+  const classifier = {
+    type: "classifier",
+    durationMs: 7,
+    parsed: { decision: "allow" },
+    attempts: [{ stage: "fast", response: { text: "0", stopReason: "stop" } }],
+  };
+  await writeFile(
+    f.piLog,
+    jsonl(
+      { ...classifier, model: "proxy/vendor/model-1:beta" },
+      { ...classifier, model: "private text" },
+      pi("classifier", "allow"),
+    ),
+  );
+  const attempts = [
+    { stage: "judge", status: 200, ms: 1, request: { model: "judge-1" } },
+    { stage: "chat", status: 200, ms: 2, request: { model: { private: true } } },
+  ];
+  await writeFile(
+    f.ompLog,
+    jsonl(
+      omp({ decision: "run", source: "chat", policy: "12345678".repeat(8), attempts }),
+      omp({ decision: "skip", policy: "private text" }),
+    ),
+  );
+  await collector.poll();
+  const policy = "12345678";
+  assert.deepEqual(f.drain(), [
+    { ...piCheck("ok", 7), ...piVersions, model: "proxy/vendor/model-1:beta" },
+    { ...piCheck("ok", 7), ...piVersions },
+    { ...decision("pi", "allow", "classifier"), ...piVersions },
+    { ...ompCheck("jev", "ok", 1), ...ompVersions, policy, model: "judge-1" },
+    { ...ompCheck("haiku", "ok", 2), ...ompVersions, policy },
+    { ...decision("omp", "allow", "fallback"), ...ompVersions, policy },
+    { ...decision("omp", "skip", "local"), ...ompVersions },
+  ]);
+});
+
+test("rejects a missing or malformed versions file", async (t) => {
+  const f = await fixture();
+  t.after(() => rm(f.home, { recursive: true, force: true }));
+  const versions = join(f.home, "versions.json");
+  await assert.rejects(f.open({ versions }));
+  await assert.rejects(f.open({ versions: "versions.json" }), { message: "expected an absolute --versions path" });
+  for (const harness of ["private text", "", 1, null, "1".repeat(65), "1.0\n"]) {
+    await writeFile(versions, JSON.stringify({ pi: { harness } }));
+    await assert.rejects(f.open({ versions }), { message: "invalid version" });
+  }
 });
 
 test("rejects a missing or symlinked home", async (t) => {

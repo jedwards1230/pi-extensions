@@ -62,16 +62,35 @@ logging is not already enabled. Pi check timings are available only if Pi alread
 classifier I/O locally; it is not required for decision counts. omp's default `decisions` level
 already includes check timings.
 
+Pass `--versions /path/to/versions.json` to label the output with what is installed, so results can be
+compared across upgrades. Your installer writes the file; the collector does not detect versions itself:
+
+```json
+{
+  "pi": { "harness": "1.2.3", "extension": "0.4.0", "policy": "0a1b2c3d" },
+  "omp": { "harness": "5.6.7", "extension": "abcdef0" }
+}
+```
+
+`harness` is the agent CLI, `extension` its auto-mode extension and `policy` a label for your rules, such
+as a short hash. Every field is optional: 1–64 letters, digits, dots, underscores, plus signs or hyphens,
+starting with a letter or digit. A missing, symlinked or invalid file is a fatal error. The file is read once, so
+restart the collector after an upgrade. Records are labeled with the versions the collector started
+with: an agent session that was already running during an upgrade is reported under the new version.
+
 Only lines prefixed `agent_auto_mode_v1 ` appear on stdout. The JSON that follows has `runtime`
-and one of these shapes:
+and one of the shapes below. With `--versions`, `decision` and `check` lines also have that agent's
+`harness`, `extension` and `policy`. For omp, `policy` is instead the first 8 characters of the rules
+hash in the trace record, with or without `--versions`.
 
-| `kind`      | Other fields                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `heartbeat` | `read_errors`, a cumulative count of source read failures since the collector started. Emitted at startup and about once a minute. A heartbeat with zero errors does not imply that either agent is writing traces.                                                                                                                                                                                                                    |
-| `decision`  | `agent`: `pi` or `omp`; `outcome`: `allow`, `block`, `skip`, or `error`; `route`: `local`, `classifier`, `jev`, `haiku`, or `fallback`. Pi's read-only and explicit local allows count as `allow`. In omp, `fallback` means the chat stage ran after the judge; `haiku` is chat-only. Routes name roles, not the configured model IDs. Human reviews are not exported, so a later override does not change the reported model verdict. |
-| `check`     | `agent`: `pi` or `omp`; `stage`: `pi-classifier`, `jev`, or `haiku`; `status`: `ok` or `error`; `ms`: finite duration between 0 and 120,000. Pi emits one combined check per classifier record, including all retries. A successful policy block is `ok`; a fail-closed classifier failure is `error`. omp emits one check for each recorded judge or chat attempt.                                                                    |
+| `kind`      | Other fields                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `heartbeat` | `read_errors`, a cumulative count of source read failures since the collector started. Emitted at startup and about once a minute. A heartbeat with zero errors does not imply that either agent is writing traces.                                                                                                                                                                                                                                                                     |
+| `decision`  | `agent`: `pi` or `omp`; `outcome`: `allow`, `block`, `skip`, or `error`; `route`: `local`, `classifier`, `jev`, `haiku`, or `fallback`. Pi's read-only and explicit local allows count as `allow`. In omp, `fallback` means the chat stage ran after the judge; `haiku` is chat-only. Routes name roles, not the configured model IDs. Human reviews are not exported, so a later override does not change the reported model verdict.                                                  |
+| `check`     | `agent`: `pi` or `omp`; `stage`: `pi-classifier`, `jev`, or `haiku`; `status`: `ok` or `error`; `ms`: finite duration between 0 and 120,000. Pi emits one combined check per classifier record, including all retries. A successful policy block is `ok`; a fail-closed classifier failure is `error`. omp emits one check for each recorded judge or chat attempt. `model`, the configured checker model, is present if the trace has it; omp records it only at the `full` log level. |
+| `version`   | `agent`, plus the `--versions` fields given for it. Emitted with each heartbeat.                                                                                                                                                                                                                                                                                                                                                                                                        |
 
-No tools, arguments, prompts, responses, paths, IDs, timestamps, policy or raw errors appear in the
+No tools, arguments, prompts, responses, paths, IDs, timestamps, policy text or raw errors appear in the
 stream. Unknown records, malformed JSON and lines over 256 KiB are ignored. On the first successful
 scan, complete records already present are skipped. A bounded, unfinished line is held until
 its newline arrives; new files start at byte zero. The first scan has to list every directory: while one
