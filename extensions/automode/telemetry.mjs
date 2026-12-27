@@ -12,7 +12,12 @@ const MAX_LINE = 256 * 1024;
 const READ_WINDOW = MAX_LINE * 2;
 const MAX_MS = 120000;
 const MAX_STATE = 16 * 1024 * 1024;
+const MAX_VERSIONS = 64 * 1024;
 const RUNTIME = /^[a-z0-9][a-z0-9-]{0,62}$/;
+const VERSION = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/;
+const VERSION_FIELDS = ["harness", "extension", "policy"];
+const MODEL = /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$/;
+const POLICY_HASH = /^[0-9a-f]{64}$/;
 const PI_LOCAL_KINDS = new Set([
   "deterministic-hard-deny",
   "deterministic-path-deny",
@@ -35,9 +40,12 @@ const missing = (error) => error.code === "ENOENT" || error.code === "ENOTDIR" |
 const decision = (agent, outcome, route) => ({ kind: "decision", agent, outcome, route });
 const check = (agent, stage, status, ms) => ({ kind: "check", agent, stage, status, ms });
 const outcome = (value) => (value === "allow" ? "allow" : value === "block" ? "block" : undefined);
+const matching = (pattern, value) => typeof value === "string" && pattern.test(value);
+const modelOf = (value) => (matching(MODEL, value) ? { model: value } : {});
 const duration = (ms) => Number.isFinite(ms) && ms >= 0 && ms <= MAX_MS;
 
-// Construct every output field from literals, apart from range-checked numeric measurements.
+// Construct every output field from literals, apart from range-checked numeric measurements
+// and pattern-checked model names and policy hashes.
 function* project(agent, record) {
   if (agent === "pi") {
     if (record?.type === "decision") {
@@ -61,7 +69,7 @@ function* project(agent, record) {
           text.trim() === "0" &&
           final === "allow") ||
           (attempt?.stage === "detailed" && stop === "toolUse" && outcome(attempt.parsed?.decision) === final));
-      yield check("pi", "pi-classifier", ok ? "ok" : "error", record.durationMs);
+      yield { ...check("pi", "pi-classifier", ok ? "ok" : "error", record.durationMs), ...modelOf(record.model) };
     }
     return;
   }
@@ -78,6 +86,8 @@ function* project(agent, record) {
             ? "error"
             : undefined;
   if (!result) return;
+  // omp records the hash of the rules each decision used, so it stays right across a config change.
+  const policy = matching(POLICY_HASH, row.policy) ? { policy: row.policy.slice(0, 8) } : {};
   const attempts = Array.isArray(row.attempts) ? row.attempts : [];
   let judge = false;
   let chat = false;
@@ -97,13 +107,14 @@ function* project(agent, record) {
         Number.isInteger(attempt.status) &&
         attempt.status >= 200 &&
         attempt.status < 300;
-      yield check("omp", stage, ok ? "ok" : "error", attempt.ms);
+      yield { ...check("omp", stage, ok ? "ok" : "error", attempt.ms), ...policy, ...modelOf(attempt.request?.model) };
     }
   }
-  if (row.source === "judge") yield decision("omp", result, "jev");
-  else if (row.source === "chat") yield decision("omp", result, judge ? "fallback" : "haiku");
-  else if (row.source === "local" || (row.source === undefined && result === "skip")) {
-    yield decision("omp", result, "local");
+  if (row.source === "judge") yield { ...decision("omp", result, "jev"), ...policy };
+  else if (row.source === "chat") {
+    yield { ...decision("omp", result, judge ? "fallback" : "haiku"), ...policy };
+  } else if (row.source === "local" || (row.source === undefined && result === "skip")) {
+    yield { ...decision("omp", result, "local"), ...policy };
   }
 }
 
@@ -244,6 +255,39 @@ async function readState(path, runtime) {
   }
 }
 
+// Written by whatever installs the agents. Reject anything that is not a short version string.
+async function readVersions(path) {
+  if (path === undefined) return {};
+  if (!isAbsolute(path)) throw new Error("expected an absolute --versions path");
+  let file;
+  try {
+    file = await open(path, FILE);
+  } catch (error) {
+    // Labels are optional: keep exporting without them if the installer wrote no file.
+    if (error.code === "ENOENT") return {};
+    throw error;
+  }
+  try {
+    const info = await file.stat();
+    if (!info.isFile() || info.size > MAX_VERSIONS) throw new Error("invalid versions file");
+    const source = JSON.parse(await file.readFile("utf8"));
+    const versions = {};
+    for (const agent of ["pi", "omp"]) {
+      if (source?.[agent] === undefined) continue;
+      versions[agent] = {};
+      for (const field of VERSION_FIELDS) {
+        const value = source[agent]?.[field];
+        if (value === undefined) continue;
+        if (!matching(VERSION, value)) throw new Error("invalid version");
+        versions[agent][field] = value;
+      }
+    }
+    return versions;
+  } finally {
+    await file.close();
+  }
+}
+
 async function saveState(directory, path, runtime, cursors) {
   const temp = `${fdPath(directory)}/.automode-${randomUUID()}.tmp`;
   const file = await open(temp, "wx", 0o600);
@@ -266,12 +310,13 @@ async function saveState(directory, path, runtime, cursors) {
 // is a newline, the next row is complete; otherwise drop the rest of the unfinished row.
 const endOf = ({ size }) => (size === 0n ? [0, false] : [Number(size) - 1, true]);
 
-export async function openCollector({ home, state, runtime }, write) {
+export async function openCollector({ home, state, runtime, versions: versionsPath }, write) {
   if (typeof runtime !== "string" || !RUNTIME.test(runtime) || !isAbsolute(home ?? "") || !isAbsolute(state ?? "")) {
     throw new Error("expected absolute --home and --state and a valid --runtime label");
   }
   // Fail on a missing or symlinked home instead of treating every source tree as absent.
   await (await openDirectory(resolve(home))).close();
+  const versions = await readVersions(versionsPath);
   const directory = await openDirectory(dirname(resolve(state)));
   const statePath = `${fdPath(directory)}/${basename(resolve(state))}`;
   let cursors;
@@ -339,7 +384,7 @@ export async function openCollector({ home, state, runtime }, write) {
               chunk = { cursor: endOf(info), size: info.size };
             }
             if (!chunk) continue;
-            const next = chunk.cursor ?? (await consume(agent, chunk, emit));
+            const next = chunk.cursor ?? (await consume(agent, chunk, (row) => emit({ ...versions[agent], ...row })));
             const old = current.get(key);
             if (old?.[0] !== next[0] || old[1] !== next[1]) {
               current.set(key, next);
@@ -371,6 +416,7 @@ export async function openCollector({ home, state, runtime }, write) {
       }
       if (performance.now() >= heartbeatAt) {
         await emit({ kind: "heartbeat", read_errors: readErrors });
+        for (const [agent, fields] of Object.entries(versions)) await emit({ kind: "version", agent, ...fields });
         heartbeatAt = performance.now() + HEARTBEAT_MS;
       }
     },
@@ -380,7 +426,12 @@ export async function openCollector({ home, state, runtime }, write) {
 
 async function main() {
   const { values } = parseArgs({
-    options: { home: { type: "string" }, state: { type: "string" }, runtime: { type: "string" } },
+    options: {
+      home: { type: "string" },
+      state: { type: "string" },
+      runtime: { type: "string" },
+      versions: { type: "string" },
+    },
   });
   const collector = await openCollector(
     values,
