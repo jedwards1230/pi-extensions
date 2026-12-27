@@ -50,7 +50,8 @@ node extensions/automode/telemetry.mjs --home /path/to/home --state /path/to/pri
 ```
 
 `--runtime` is a label you choose for this collector, copied into every exported line: 1–63 lowercase
-letters, digits or hyphens, not starting with a hyphen. `--home` and `--state` must be absolute. Use one
+letters, digits or hyphens, not starting with a hyphen. `--home` and `--state` must be absolute, and
+`--home` must exist with no symlink in its path. Use one
 collector per checkpoint file and create its private writable parent directory first. Both source
 trees can be mounted read-only. The collector follows no symlinks. It polls approximately every
 eight seconds, reading `*-pi-automode.jsonl` recursively under both `.pi/agent/sessions` and

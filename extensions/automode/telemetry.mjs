@@ -270,6 +270,8 @@ export async function openCollector({ home, state, runtime }, write) {
   if (typeof runtime !== "string" || !RUNTIME.test(runtime) || !isAbsolute(home ?? "") || !isAbsolute(state ?? "")) {
     throw new Error("expected absolute --home and --state and a valid --runtime label");
   }
+  // Fail on a missing or symlinked home instead of treating every source tree as absent.
+  await (await openDirectory(resolve(home))).close();
   const directory = await openDirectory(dirname(resolve(state)));
   const statePath = `${fdPath(directory)}/${basename(resolve(state))}`;
   let cursors;

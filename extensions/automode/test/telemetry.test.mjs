@@ -265,6 +265,17 @@ test("keeps the offset of a file while it has a second hard link", async (t) => 
   assert.deepEqual(f.drain(), [decision("pi", "allow", "local")]);
 });
 
+test("rejects a missing or symlinked home", async (t) => {
+  const f = await fixture();
+  t.after(() => rm(f.home, { recursive: true, force: true }));
+  const alias = join(f.home, "alias");
+  await symlink(f.home, alias);
+  const state = join(f.home, "state.json");
+  for (const home of [alias, join(f.home, "missing")]) {
+    await assert.rejects(openCollector({ home, state, runtime: "desktop-1" }, () => {}));
+  }
+});
+
 test("rejects an oversized checkpoint without reading it", async (t) => {
   const f = await fixture();
   t.after(() => rm(f.home, { recursive: true, force: true }));
