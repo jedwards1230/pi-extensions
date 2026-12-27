@@ -78,5 +78,7 @@ via atomic replacement after writing projected rows. A crash before that replace
 poll; stdout delivery to a downstream sink is not acknowledged by the checkpoint. Keep source
 files append-only and allow the collector to catch up before rotating or deleting logs. If a file is
 shorter than its saved offset, the collector reads it again from byte zero and exports its rows
-again. A truncate and regrow between polls can be missed. Fatal configuration, checkpoint, or stdout errors exit
+again. A truncate and regrow between polls can be missed. Mount all source trees before starting the
+collector and keep each tree on one filesystem: files in a tree that first appears after the first
+scan, or in a subdirectory that disappears for a poll and returns, count as new. Fatal configuration, checkpoint, or stdout errors exit
 nonzero without printing details.
