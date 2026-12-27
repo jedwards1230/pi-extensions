@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { appendFile, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, readFile, rename, rm, symlink, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
@@ -200,6 +200,14 @@ test("keeps offsets for a source directory that disappears and returns", async (
     cursors.map(([key]) => key.split(":")[0]),
     ["pi-sessions"],
   );
+});
+
+test("rejects an oversized checkpoint without reading it", async (t) => {
+  const f = await fixture();
+  t.after(() => rm(f.home, { recursive: true, force: true }));
+  await writeFile(f.state, "");
+  await truncate(f.state, 16 * 1024 * 1024 + 1);
+  await assert.rejects(f.open(), { message: "invalid checkpoint file" });
 });
 
 test("does not follow file or directory symlinks or open normal Pi session files", async (t) => {

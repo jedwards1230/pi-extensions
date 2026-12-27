@@ -11,6 +11,7 @@ const HEARTBEAT_MS = 60000;
 const MAX_LINE = 256 * 1024;
 const READ_WINDOW = MAX_LINE * 2;
 const MAX_MS = 120000;
+const MAX_STATE = 16 * 1024 * 1024;
 const RUNTIME = /^[a-z0-9][a-z0-9-]{0,62}$/;
 const PI_LOCAL_KINDS = new Set([
   "deterministic-hard-deny",
@@ -220,7 +221,7 @@ async function readState(path, runtime) {
   }
   try {
     const info = await file.stat();
-    if (!info.isFile() || info.nlink !== 1) throw new Error("invalid checkpoint file");
+    if (!info.isFile() || info.nlink !== 1 || info.size > MAX_STATE) throw new Error("invalid checkpoint file");
     const state = JSON.parse(await file.readFile("utf8"));
     if (state?.version !== 1 || state.runtime !== runtime || !Array.isArray(state.cursors)) {
       throw new Error("invalid checkpoint");
