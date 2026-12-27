@@ -76,6 +76,7 @@ scan, complete records already present are skipped. A bounded, unfinished line i
 its newline arrives; new files start at byte zero. Later polls save offsets by local file identity
 via atomic replacement after writing projected rows. A crash before that replacement can replay a
 poll; stdout delivery to a downstream sink is not acknowledged by the checkpoint. Keep source
-files append-only and allow the collector to catch up before rotating or deleting logs. A truncate
-and regrow between polls can be missed. Fatal configuration, checkpoint, or stdout errors exit
+files append-only and allow the collector to catch up before rotating or deleting logs. If a file is
+shorter than its saved offset, the collector reads it again from byte zero and exports its rows
+again. A truncate and regrow between polls can be missed. Fatal configuration, checkpoint, or stdout errors exit
 nonzero without printing details.
