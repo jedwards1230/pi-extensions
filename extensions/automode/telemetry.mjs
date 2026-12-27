@@ -262,6 +262,10 @@ async function saveState(directory, path, runtime, cursors) {
   await directory.sync();
 }
 
+// Skip what a file already holds without reading it. Resume at its last byte: if that
+// is a newline, the next row is complete; otherwise drop the rest of the unfinished row.
+const endOf = ({ size }) => (size === 0n ? [0, false] : [Number(size) - 1, true]);
+
 export async function openCollector({ home, state, runtime }, write) {
   if (typeof runtime !== "string" || !RUNTIME.test(runtime) || !isAbsolute(home ?? "") || !isAbsolute(state ?? "")) {
     throw new Error("expected absolute --home and --state and a valid --runtime label");
@@ -290,30 +294,47 @@ export async function openCollector({ home, state, runtime }, write) {
       const current = cursors ?? new Map();
       const seen = new Set();
       const scanned = new Set();
-      const errorsBefore = readErrors;
+      let complete = true;
       let dirty = baseline;
+      const onScanError = () => {
+        onError();
+        complete = false;
+      };
       for (const [rootId, agent, parts, suffix] of ROOTS) {
         let root;
         try {
           root = await openDirectory(resolve(home, ...parts));
         } catch (error) {
-          if (!missing(error)) onError();
+          if (!missing(error)) onScanError();
           continue;
         }
         try {
-          for await (const path of discover(root, suffix, onError)) {
+          for await (const path of discover(root, suffix, onScanError)) {
             let key;
+            let info;
             let chunk;
             try {
-              const info = await lstat(path, { bigint: true });
-              if (!info.isFile() || info.nlink !== 1n) continue;
+              info = await lstat(path, { bigint: true });
+              if (!info.isFile()) continue;
               key = fileKey(rootId, info);
               if (seen.has(key)) continue;
               seen.add(key);
+              if (info.nlink !== 1n) {
+                if (baseline) current.set(key, endOf(info));
+                continue;
+              }
               if (current.has(key) && idle.get(key) === info.size) continue;
               chunk = await readChunk(rootId, path, key, current.get(key), baseline, buffer);
             } catch (error) {
-              if (!missing(error)) onError();
+              if (missing(error)) continue;
+              if (key === undefined) {
+                onScanError();
+                continue;
+              }
+              onError();
+              if (!baseline) continue;
+              // One unreadable file must not hold up the first scan.
+              chunk = { cursor: endOf(info), size: info.size };
             }
             if (!chunk) continue;
             const next = chunk.cursor ?? (await consume(agent, chunk, emit));
@@ -332,7 +353,7 @@ export async function openCollector({ home, state, runtime }, write) {
       }
       // Keep offsets for a root that is missing now: its files may come back,
       // for example after a remount, and must not be exported again.
-      if (readErrors === errorsBefore) {
+      if (complete) {
         for (const key of current.keys()) {
           if (seen.has(key) || !scanned.has(key.slice(0, key.indexOf(":")))) continue;
           current.delete(key);
@@ -340,9 +361,9 @@ export async function openCollector({ home, state, runtime }, write) {
           dirty = true;
         }
       }
-      // Until the initial scan succeeds, retry it rather than treating files
-      // missed by a read error as newly created and exporting their history.
-      if (dirty && (!baseline || readErrors === errorsBefore)) {
+      // Until the first scan has listed every directory, retry it rather than treating
+      // files it missed as newly created and exporting their history.
+      if (dirty && (!baseline || complete)) {
         await saveState(directory, statePath, runtime, current);
         cursors = current;
       }

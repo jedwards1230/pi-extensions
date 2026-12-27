@@ -1,7 +1,19 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { appendFile, mkdir, mkdtemp, readFile, rename, rm, symlink, truncate, writeFile } from "node:fs/promises";
+import {
+  appendFile,
+  chmod,
+  link,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rename,
+  rm,
+  symlink,
+  truncate,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
@@ -200,6 +212,57 @@ test("keeps offsets for a source directory that disappears and returns", async (
     cursors.map(([key]) => key.split(":")[0]),
     ["pi-sessions"],
   );
+});
+
+test("starts despite an unreadable file and never exports that file's history", {
+  skip: process.getuid() === 0 && "root can read every file",
+}, async (t) => {
+  const f = await fixture();
+  t.after(() => rm(f.home, { recursive: true, force: true }));
+  await writeFile(f.piLog, jsonl(pi("classifier", "block")));
+  await writeFile(f.memoryLog, jsonl(pi("classifier", "block")).slice(0, -1));
+  await chmod(f.piLog, 0);
+  await chmod(f.memoryLog, 0);
+  const collector = await f.open();
+  t.after(() => collector.close());
+  await collector.poll();
+  assert.deepEqual(f.drain(), [{ ...heartbeat, read_errors: 2 }]);
+
+  await writeFile(f.ompLog, jsonl(omp({ source: "local", decision: "skip" })));
+  await collector.poll();
+  assert.deepEqual(f.drain(), [decision("omp", "skip", "local")]);
+
+  // Only complete rows written after the first scan are new.
+  await chmod(f.piLog, 0o600);
+  await chmod(f.memoryLog, 0o600);
+  await appendFile(f.piLog, jsonl(pi("classifier", "allow")));
+  await appendFile(f.memoryLog, `\n${jsonl(pi("read-only", "allow"))}`);
+  await collector.poll();
+  assert.deepEqual(f.drain(), [decision("pi", "allow", "classifier"), decision("pi", "allow", "local")]);
+});
+
+test("keeps the offset of a file while it has a second hard link", async (t) => {
+  const f = await fixture();
+  t.after(() => rm(f.home, { recursive: true, force: true }));
+  const memoryCopy = join(f.home, "memory-backup.jsonl");
+  await writeFile(f.memoryLog, jsonl(pi("classifier", "block")));
+  await link(f.memoryLog, memoryCopy);
+  const collector = await f.open();
+  t.after(() => collector.close());
+  await collector.poll();
+  await writeFile(f.piLog, jsonl(pi("classifier", "allow")));
+  await collector.poll();
+  assert.deepEqual(f.drain(), [heartbeat, decision("pi", "allow", "classifier")]);
+  const copy = join(f.home, "backup.jsonl");
+  await link(f.piLog, copy);
+  await collector.poll();
+  await rm(copy);
+  await rm(memoryCopy);
+  await collector.poll();
+  assert.deepEqual(f.drain(), []);
+  await appendFile(f.memoryLog, jsonl(pi("read-only", "allow")));
+  await collector.poll();
+  assert.deepEqual(f.drain(), [decision("pi", "allow", "local")]);
 });
 
 test("rejects an oversized checkpoint without reading it", async (t) => {
