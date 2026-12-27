@@ -40,3 +40,50 @@ Full JSONL traces contain each check's action, selected policy context, exact mo
 Both logging modes send the selected user context, tool name and input to the configured classifier. Use only a proxy and providers approved for that data. Full logging changes local retention, not what the classifier sees.
 
 This is a model-based approval check, not a sandbox. It only sees calls routed through omp's `tool_call` hook in sessions that load the extension. omp can omit extensions in restricted subagents and when explicitly launched without extensions. The check cannot constrain what an approved shell process or an approved tool does internally. Do not combine it with extensions that rewrite the checked tool inputs. Keep native approval rules and hard denies for consequential operations; an approval by auto mode does not satisfy a separate native approval prompt. Thresholds are starting points, not a production accuracy claim for this prompt and configuration.
+
+## Metadata-only telemetry
+
+Run the optional local projector on Linux with Node.js ≥ 22.19:
+
+```sh
+node extensions/automode/telemetry.mjs --home /path/to/home --state /path/to/private/offsets.json --runtime my-host
+```
+
+`--runtime` is a label you choose for this collector, copied into every exported line: 1–63 lowercase
+letters, digits or hyphens, not starting with a hyphen. `--home` and `--state` must be absolute, and
+`--home` must exist with no symlink in its path. Use one
+collector per checkpoint file and create its private writable parent directory first. Both source
+trees can be mounted read-only. The collector follows no symlinks. It polls approximately every
+eight seconds, reading `*-pi-automode.jsonl` recursively under both `.pi/agent/sessions` and
+`.pi/agent/extensions/pi-automode/logs`, and `*.jsonl` recursively under `.omp/agent/automode-log`.
+It does not read normal Pi session transcripts. Set `autoMode.log.enabled` in Pi if decision
+logging is not already enabled. Pi check timings are available only if Pi already writes
+`classifier` entries, which requires `autoMode.log.classifierIo`. That setting stores sensitive
+classifier I/O locally; it is not required for decision counts. omp's default `decisions` level
+already includes check timings.
+
+Only lines prefixed `agent_auto_mode_v1 ` appear on stdout. The JSON that follows has `runtime`
+and one of these shapes:
+
+| `kind`      | Other fields                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `heartbeat` | `read_errors`, a cumulative count of source read failures since the collector started. Emitted at startup and about once a minute. A heartbeat with zero errors does not imply that either agent is writing traces.                                                                                                                                                                                                                    |
+| `decision`  | `agent`: `pi` or `omp`; `outcome`: `allow`, `block`, `skip`, or `error`; `route`: `local`, `classifier`, `jev`, `haiku`, or `fallback`. Pi's read-only and explicit local allows count as `allow`. In omp, `fallback` means the chat stage ran after the judge; `haiku` is chat-only. Routes name roles, not the configured model IDs. Human reviews are not exported, so a later override does not change the reported model verdict. |
+| `check`     | `agent`: `pi` or `omp`; `stage`: `pi-classifier`, `jev`, or `haiku`; `status`: `ok` or `error`; `ms`: finite duration between 0 and 120,000. Pi emits one combined check per classifier record, including all retries. A successful policy block is `ok`; a fail-closed classifier failure is `error`. omp emits one check for each recorded judge or chat attempt.                                                                    |
+
+No tools, arguments, prompts, responses, paths, IDs, timestamps, policy or raw errors appear in the
+stream. Unknown records, malformed JSON and lines over 256 KiB are ignored. On the first successful
+scan, complete records already present are skipped. A bounded, unfinished line is held until
+its newline arrives; new files start at byte zero. The first scan has to list every directory: while one
+cannot be listed, `read_errors` rises, nothing is exported, and records written in the meantime are
+skipped. A file that cannot be read does not hold it up. A file with more than one hard link is
+read only once it is back to a single link; if it was created after the first scan, all its records
+are exported then. Later polls save offsets by local file identity
+via atomic replacement after writing projected rows. A crash before that replacement can replay a
+poll; stdout delivery to a downstream sink is not acknowledged by the checkpoint. Keep source
+files append-only and allow the collector to catch up before rotating or deleting logs. If a file is
+shorter than its saved offset, the collector reads it again from byte zero and exports its rows
+again. A truncate and regrow between polls can be missed. Mount all source trees before starting the
+collector and keep each tree on one filesystem: files in a tree that first appears after the first
+scan, or in a subdirectory that disappears for a poll and returns, count as new. Fatal configuration, checkpoint, or stdout errors exit
+nonzero without printing details.

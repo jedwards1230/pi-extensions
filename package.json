@@ -25,7 +25,7 @@
     "typecheck": "tsc --noEmit",
     "lint": "biome check .",
     "format": "biome check --write .",
-    "test": "node --test --test-reporter=spec \"extensions/*/test/*.test.ts\"",
+    "test": "node --test --test-reporter=spec \"extensions/*/test/*.test.ts\" \"extensions/*/test/*.test.mjs\"",
     "smoke": "node --test --test-reporter=spec --test-concurrency=1 \"extensions/*/test/smoke/*.smoke.ts\"",
     "tui": "node extensions/litellm/test/tui/run.ts",
     "tui:check": "node extensions/litellm/test/tui/check.ts",
