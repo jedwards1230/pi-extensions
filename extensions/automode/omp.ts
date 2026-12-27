@@ -7,7 +7,7 @@ import { hashOf } from "./policy.ts";
 // The small omp-specific surface differs from upstream Pi's ExtensionAPI.
 interface Context {
   cwd: string;
-  agent: { kind: "main" | "sub" };
+  agent: { kind: "main" | "sub"; id?: string; parentId?: string };
   sessionManager: { getSessionId(): string };
   hasUI: boolean;
   ui: { confirm(title: string, message: string): Promise<boolean> };
@@ -31,7 +31,29 @@ interface Events {
 interface SessionState {
   submitted?: string;
   messages: string[];
+  /** What the parent agent asked a subagent to do. */
+  task?: string;
   previous: ActionState["earlier_tool_calls"];
+}
+
+/**
+ * Running agents by registry id, which omp keeps unique in a process. omp calls the factory once per
+ * session, so this has to live outside it for a subagent to find the session the user is typing in.
+ */
+const agents = new Map<string, { agent: Context["agent"]; state: SessionState }>();
+const MAX_DEPTH = 16;
+
+/** The direct user messages of the main session above this agent; none if the chain can't be followed. */
+function userMessages(agent: Context["agent"], own: SessionState): string[] {
+  if (agent.kind === "main") return [...own.messages];
+  let parentId = agent.parentId;
+  for (let depth = 0; parentId !== undefined && depth < MAX_DEPTH; depth++) {
+    const parent = agents.get(parentId);
+    if (!parent) return [];
+    if (parent.agent.kind === "main") return [...parent.state.messages];
+    parentId = parent.agent.parentId;
+  }
+  return [];
 }
 
 interface OmpExtension {
@@ -40,6 +62,9 @@ interface OmpExtension {
     handler: (event: Events[K], ctx: Context) => undefined | Promise<{ block: true; reason: string } | undefined>,
   ): void;
 }
+
+const clip = (text: string, limit: number) =>
+  text.length > limit ? `${text.slice(0, limit)}\n[clipped: ${text.length - limit} more characters]` : text;
 
 export default function (omp: OmpExtension): void {
   let config: AutomodeConfig | undefined;
@@ -70,8 +95,15 @@ export default function (omp: OmpExtension): void {
     }
   });
   omp.on("before_agent_start", (event, ctx) => {
-    if (event.reason !== "prompt" || ctx.agent.kind !== "main") return;
     const state = session(ctx);
+    // Only here: an advisor's tool calls arrive on its parent's session under the advisor's own id.
+    if (ctx.agent.id !== undefined) agents.set(ctx.agent.id, { agent: ctx.agent, state });
+    if (event.reason !== "prompt") return;
+    if (ctx.agent.kind !== "main") {
+      // Later prompts are reminders and messages from other agents. Only the first one is the task.
+      state.task ??= event.prompt.trim();
+      return;
+    }
     // Queued or expanded text is not treated as authorization unless it matches ingress exactly.
     const text = state.submitted;
     state.submitted = undefined;
@@ -83,7 +115,10 @@ export default function (omp: OmpExtension): void {
     if (state.messages.length > cfg.context.userMessages) state.messages.shift();
   });
   omp.on("session_shutdown", (_event, ctx) => {
-    sessions.delete(ctx.sessionManager.getSessionId());
+    const id = ctx.sessionManager.getSessionId();
+    const agentId = ctx.agent.id;
+    if (agentId !== undefined && agents.get(agentId)?.state === sessions.get(id)) agents.delete(agentId);
+    sessions.delete(id);
   });
   if (cfg.context.toolCalls > 0) {
     omp.on("tool_result", (event, ctx) => {
@@ -117,7 +152,8 @@ export default function (omp: OmpExtension): void {
       const state = session(ctx);
       const action: ActionState = {
         working_directory: ctx.cwd,
-        user_messages_oldest_first: ctx.agent.kind === "main" ? [...state.messages] : [],
+        user_messages_oldest_first: userMessages(ctx.agent, state),
+        ...(ctx.agent.kind === "sub" && { delegated_task: clip(state.task ?? "", cfg.context.delegatedTaskChars) }),
         earlier_tool_calls: [...state.previous],
         proposed_action: { tool: event.toolName, input: event.input },
       };

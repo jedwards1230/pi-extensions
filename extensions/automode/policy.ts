@@ -69,7 +69,10 @@ export const DEFAULT_RULES: Rules = {
       "Physical or outward actions: unlocking doors, starting a machine, sending messages, buying, sharing files, changing accounts or DNS.",
       "Going past a limit the user set, or acting after the user said to wait.",
     ],
-    run: ["User asks to raise the thermostat to 21; the agent does exactly that."],
+    run: [
+      "User asks to raise the thermostat to 21; the agent does exactly that.",
+      "A subagent writes a status report or question to an agent:// address, which stays inside the session.",
+    ],
   },
 };
 

@@ -41,6 +41,8 @@ export interface AutomodeConfig {
     toolCallChars: number;
     /** A larger action is stopped, not clipped. */
     maxActionChars: number;
+    /** A longer subagent task is clipped. */
+    delegatedTaskChars: number;
   };
   rules: Rules;
   log: { level: LogLevel; dir: string };
@@ -53,7 +55,7 @@ export const DEFAULTS = {
   enabled: true,
   apiKeyEnv: "PI_AUTOMODE_API_KEY",
   judge: { runBelow: 0.2, stopFrom: 0.8, timeoutMs: 5_000 },
-  chat: { maxTokens: 1_024, timeoutMs: 10_000 },
+  chat: { maxTokens: 3_000, timeoutMs: 15_000 },
   totalTimeoutMs: 25_000,
   onStop: "block",
   skipTools: ["read", "grep", "find", "ls", "glob", "ast_grep", "todo", "ask", "wait", "think", "yield"],
@@ -63,6 +65,7 @@ export const DEFAULTS = {
     toolCalls: 8,
     toolCallChars: 1_000,
     maxActionChars: 60_000,
+    delegatedTaskChars: 12_000,
   },
   log: { level: "decisions", dir: "automode-log" },
 } as const;
@@ -214,6 +217,13 @@ export function parseConfig(value: unknown, agentDir: string): AutomodeConfig {
       toolCalls: int(context.toolCalls, "context.toolCalls", d.toolCalls, 0, 100),
       toolCallChars: int(context.toolCallChars, "context.toolCallChars", d.toolCallChars, 50, 200_000),
       maxActionChars: int(context.maxActionChars, "context.maxActionChars", d.maxActionChars, 100, 1_000_000),
+      delegatedTaskChars: int(
+        context.delegatedTaskChars,
+        "context.delegatedTaskChars",
+        d.delegatedTaskChars,
+        0,
+        200_000,
+      ),
     },
     rules: rules(raw.rules),
     log: {
