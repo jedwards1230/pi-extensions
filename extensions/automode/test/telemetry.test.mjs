@@ -319,11 +319,17 @@ test("stamps installed versions, omp's own policy hash and checker models", asyn
   ]);
 });
 
-test("rejects a missing or malformed versions file", async (t) => {
+test("runs without labels if the versions file is missing, and rejects a malformed one", async (t) => {
   const f = await fixture();
   t.after(() => rm(f.home, { recursive: true, force: true }));
   const versions = join(f.home, "versions.json");
+  const collector = await f.open({ versions });
+  t.after(() => collector.close());
+  await collector.poll();
+  assert.deepEqual(f.drain(), [heartbeat]);
+  await symlink(join(f.home, "elsewhere"), versions);
   await assert.rejects(f.open({ versions }));
+  await rm(versions);
   await assert.rejects(f.open({ versions: "versions.json" }), { message: "expected an absolute --versions path" });
   for (const harness of ["private text", "", 1, null, "1".repeat(65), "1.0\n"]) {
     await writeFile(versions, JSON.stringify({ pi: { harness } }));

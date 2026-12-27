@@ -74,7 +74,7 @@ compared across upgrades. Your installer writes the file; the collector does not
 
 `harness` is the agent CLI, `extension` its auto-mode extension and `policy` a label for your rules, such
 as a short hash. Every field is optional: 1–64 letters, digits, dots, underscores, plus signs or hyphens,
-starting with a letter or digit. A missing, symlinked or invalid file is a fatal error. The file is read once, so
+starting with a letter or digit. If the file is missing, the output has no labels; a symlinked or invalid file is a fatal error. The file is read once, so
 restart the collector after an upgrade. Records are labeled with the versions the collector started
 with: an agent session that was already running during an upgrade is reported under the new version.
 

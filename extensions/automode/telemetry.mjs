@@ -259,7 +259,14 @@ async function readState(path, runtime) {
 async function readVersions(path) {
   if (path === undefined) return {};
   if (!isAbsolute(path)) throw new Error("expected an absolute --versions path");
-  const file = await open(path, FILE);
+  let file;
+  try {
+    file = await open(path, FILE);
+  } catch (error) {
+    // Labels are optional: keep exporting without them if the installer wrote no file.
+    if (error.code === "ENOENT") return {};
+    throw error;
+  }
   try {
     const info = await file.stat();
     if (!info.isFile() || info.size > MAX_VERSIONS) throw new Error("invalid versions file");
