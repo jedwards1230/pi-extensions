@@ -23,9 +23,9 @@ const PI_LOCAL_KINDS = new Set([
   "setup",
 ]);
 const ROOTS = [
-  ["pi", [".pi", "agent", "sessions"], "-pi-automode.jsonl"],
-  ["pi", [".pi", "agent", "extensions", "pi-automode", "logs"], "-pi-automode.jsonl"],
-  ["omp", [".omp", "agent", "automode-log"], ".jsonl"],
+  ["pi-sessions", "pi", [".pi", "agent", "sessions"], "-pi-automode.jsonl"],
+  ["pi-ephemeral", "pi", [".pi", "agent", "extensions", "pi-automode", "logs"], "-pi-automode.jsonl"],
+  ["omp", "omp", [".omp", "agent", "automode-log"], ".jsonl"],
 ];
 const DIR = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
 const FILE = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
@@ -146,7 +146,8 @@ async function* discover(directory, suffix, onError) {
   }
 }
 
-const fileKey = (agent, info) => `${agent}:${info.dev}:${info.ino}:${info.birthtimeNs}`;
+// The device number can change when Kubernetes reattaches the same PVC.
+const fileKey = (rootId, info) => `${rootId}:${info.ino}:${info.birthtimeNs}`;
 
 async function readSpan(file, buffer, from, length) {
   let used = 0;
@@ -158,11 +159,11 @@ async function readSpan(file, buffer, from, length) {
   return buffer.subarray(0, used);
 }
 
-async function readChunk(agent, path, key, previous, baseline, buffer) {
+async function readChunk(rootId, path, key, previous, baseline, buffer) {
   const file = await open(path, FILE);
   try {
     const info = await file.stat({ bigint: true });
-    if (!info.isFile() || info.nlink !== 1n || key !== fileKey(agent, info)) return;
+    if (!info.isFile() || info.nlink !== 1n || key !== fileKey(rootId, info)) return;
     const size = Number(info.size);
     if (!Number.isSafeInteger(size)) throw new Error("unsupported file size");
     if (baseline) {
@@ -227,7 +228,7 @@ async function readState(path, runtime) {
     for (const [key, cursor] of state.cursors) {
       if (
         typeof key !== "string" ||
-        !/^(pi|omp):\d+:\d+:-?\d+$/.test(key) ||
+        !/^(pi-sessions|pi-ephemeral|omp):\d+:-?\d+$/.test(key) ||
         !Array.isArray(cursor) ||
         cursor.length !== 2 ||
         !Number.isSafeInteger(cursor[0]) ||
@@ -289,7 +290,7 @@ export async function openCollector({ home, state, runtime }, write) {
       const seen = new Set();
       const errorsBefore = readErrors;
       let dirty = baseline;
-      for (const [agent, parts, suffix] of ROOTS) {
+      for (const [rootId, agent, parts, suffix] of ROOTS) {
         let root;
         try {
           root = await openDirectory(resolve(home, ...parts));
@@ -304,11 +305,11 @@ export async function openCollector({ home, state, runtime }, write) {
             try {
               const info = await lstat(path, { bigint: true });
               if (!info.isFile() || info.nlink !== 1n) continue;
-              key = fileKey(agent, info);
+              key = fileKey(rootId, info);
               if (seen.has(key)) continue;
               seen.add(key);
               if (current.has(key) && idle.get(key) === info.size) continue;
-              chunk = await readChunk(agent, path, key, current.get(key), baseline, buffer);
+              chunk = await readChunk(rootId, path, key, current.get(key), baseline, buffer);
             } catch (error) {
               if (!missing(error)) onError();
             }
