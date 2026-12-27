@@ -74,7 +74,11 @@ and one of these shapes:
 No tools, arguments, prompts, responses, paths, IDs, timestamps, policy or raw errors appear in the
 stream. Unknown records, malformed JSON and lines over 256 KiB are ignored. On the first successful
 scan, complete records already present are skipped. A bounded, unfinished line is held until
-its newline arrives; new files start at byte zero. Later polls save offsets by local file identity
+its newline arrives; new files start at byte zero. The first scan has to list every directory: while one
+cannot be listed, `read_errors` rises, nothing is exported, and records written in the meantime are
+skipped. A file that cannot be read does not hold it up. A file with more than one hard link is
+read only once it is back to a single link; if it was created after the first scan, all its records
+are exported then. Later polls save offsets by local file identity
 via atomic replacement after writing projected rows. A crash before that replacement can replay a
 poll; stdout delivery to a downstream sink is not acknowledged by the checkpoint. Keep source
 files append-only and allow the collector to catch up before rotating or deleting logs. If a file is
