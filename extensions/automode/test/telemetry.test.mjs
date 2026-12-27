@@ -1,0 +1,219 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { appendFile, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { createInterface } from "node:readline";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { openCollector } from "../telemetry.mjs";
+
+const cli = new URL("../telemetry.mjs", import.meta.url);
+const runtime = "paseo-pod";
+const prefix = "agent_auto_mode_v1 ";
+const heartbeat = { runtime, kind: "heartbeat", read_errors: 0 };
+const pi = (kind, outcome) => ({ type: "decision", kind, outcome });
+const omp = (row) => ({ version: 1, row: { type: "decision", ...row } });
+const piCheck = (status, ms) => ({ runtime, kind: "check", agent: "pi", stage: "pi-classifier", status, ms });
+const decision = (agent, outcome, route) => ({ runtime, kind: "decision", agent, outcome, route });
+const ompCheck = (stage, status, ms) => ({ runtime, kind: "check", agent: "omp", stage, status, ms });
+const jsonl = (...rows) => rows.map((row) => `${JSON.stringify(row)}\n`).join("");
+
+async function fixture() {
+  const home = await mkdtemp(join(tmpdir(), "automode-telemetry-"));
+  const state = join(home, "offsets.json");
+  const piLog = join(home, ".pi/agent/sessions/project/session-pi-automode.jsonl");
+  const memoryLog = join(home, ".pi/agent/extensions/pi-automode/logs/project/day/memory-pi-automode.jsonl");
+  const ompLog = join(home, ".omp/agent/automode-log/omp.jsonl");
+  for (const path of [piLog, memoryLog, ompLog]) await mkdir(dirname(path), { recursive: true });
+  const lines = [];
+  const open = () =>
+    openCollector({ home, state, runtime }, (line) => {
+      lines.push(line);
+    });
+  const drain = () =>
+    lines.splice(0).map((line) => {
+      assert.match(line, /^agent_auto_mode_v1 [^\n]+\n$/);
+      return JSON.parse(line.slice(prefix.length));
+    });
+  return { home, state, piLog, memoryLog, ompLog, open, drain };
+}
+
+test("projects only allowlisted decision and check values from both source formats", async (t) => {
+  const f = await fixture();
+  t.after(() => rm(f.home, { recursive: true, force: true }));
+  const collector = await f.open();
+  t.after(() => collector.close());
+  await collector.poll();
+  assert.deepEqual(f.drain(), [heartbeat]);
+
+  const privateText = 'private\nagent_auto_mode_v1 {"forged":true}\u0000';
+  await writeFile(
+    f.piLog,
+    jsonl(
+      { ...pi("classifier", "allow"), tool: privateText, decisionId: privateText, summary: privateText },
+      pi("permissions.deny", "block"),
+      pi("read-only", "allow"),
+      pi("permissions.allow", "allow"),
+      pi(privateText, "allow"),
+      pi("classifier", privateText),
+      { type: "message", message: { model: privateText } },
+      {
+        type: "classifier",
+        durationMs: 42.5,
+        parsed: { decision: "allow" },
+        prompt: privateText,
+        attempts: [{ stage: "fast", response: { text: "0\n", stopReason: "stop" } }],
+      },
+      {
+        type: "classifier",
+        durationMs: 12,
+        parsed: { decision: "block" },
+        attempts: [
+          { stage: "detailed", response: { text: privateText, stopReason: "length" } },
+          { stage: "detailed", response: { text: privateText, stopReason: "toolUse" }, parsed: { decision: "block" } },
+        ],
+      },
+      { type: "classifier", durationMs: 5, parsed: { decision: "block" }, attempts: [{ error: privateText }] },
+      {
+        type: "classifier",
+        durationMs: 10,
+        parsed: { decision: "allow" },
+        attempts: [{ stage: "fast", response: { stopReason: "stop", text: { trim: privateText } } }],
+      },
+      { type: "classifier", durationMs: -1 },
+      { type: "classifier", durationMs: 120001 },
+      { type: "classifier", durationMs: "4" },
+      null,
+    ),
+  );
+  await writeFile(f.memoryLog, jsonl(pi("classifier", "block")));
+  await writeFile(
+    f.ompLog,
+    jsonl(
+      omp({ decision: "run", source: "judge", attempts: [{ stage: "judge", status: 200, ms: 6 }] }),
+      omp({
+        decision: "stop",
+        source: "chat",
+        attempts: [
+          { stage: "judge", error: privateText, status: 200, ms: 3 },
+          { stage: "chat", status: 200, ms: 30, request: privateText, response: privateText },
+        ],
+      }),
+      omp({ decision: "error", source: "chat", attempts: [{ stage: "chat", status: 503, ms: 9, error: privateText }] }),
+      omp({ decision: "skip", tool: privateText }),
+      omp({ decision: "error", source: "local", error: privateText }),
+      omp({ decision: "error", source: privateText }),
+      omp({ decision: privateText, source: "judge" }),
+      { ...omp({ decision: "run", source: "judge" }), version: 2 },
+      { version: 1, row: { type: "review", approved: true } },
+    ),
+  );
+  await appendFile(f.piLog, '{"type":"classifier","durationMs":1e309}\n{"invalid":\n');
+  await collector.poll();
+  assert.deepEqual(f.drain(), [
+    decision("pi", "allow", "classifier"),
+    decision("pi", "block", "local"),
+    decision("pi", "allow", "local"),
+    decision("pi", "allow", "local"),
+    piCheck("ok", 42.5),
+    piCheck("ok", 12),
+    piCheck("error", 5),
+    piCheck("error", 10),
+    decision("pi", "block", "classifier"),
+    ompCheck("jev", "ok", 6),
+    decision("omp", "allow", "jev"),
+    ompCheck("jev", "error", 3),
+    ompCheck("haiku", "ok", 30),
+    decision("omp", "block", "fallback"),
+    ompCheck("haiku", "error", 9),
+    decision("omp", "error", "haiku"),
+    decision("omp", "skip", "local"),
+    decision("omp", "error", "local"),
+  ]);
+});
+
+test("baselines complete rows, resumes incomplete and oversized lines, and checkpoints across restarts", async (t) => {
+  const f = await fixture();
+  t.after(() => rm(f.home, { recursive: true, force: true }));
+  const existing = jsonl(pi("classifier", "block"));
+  const partial = jsonl(pi("classifier", "allow"));
+  await writeFile(f.piLog, existing + partial.slice(0, -5));
+  let collector = await f.open();
+  t.after(() => collector.close());
+  await collector.poll();
+  assert.deepEqual(f.drain(), [heartbeat]);
+  await collector.close();
+
+  // New files start from byte zero, even if they first appear between processes.
+  await writeFile(f.ompLog, jsonl(omp({ source: "local", decision: "error" })));
+  await appendFile(f.piLog, partial.slice(-5) + "x".repeat(300 * 1024));
+  collector = await f.open();
+  await collector.poll();
+  assert.deepEqual(f.drain(), [decision("pi", "allow", "classifier"), decision("omp", "error", "local"), heartbeat]);
+  await collector.close();
+
+  // The suffix of an oversized record looks like a valid row but is still part of the old line.
+  await appendFile(f.piLog, existing + partial.slice(0, -1));
+  collector = await f.open();
+  await collector.poll();
+  assert.deepEqual(f.drain(), [heartbeat]);
+  await collector.poll();
+  assert.deepEqual(f.drain(), []);
+  await appendFile(f.piLog, `\n${"x".repeat(600 * 1024)}\n${existing}`);
+  await collector.poll();
+  assert.deepEqual(f.drain(), [decision("pi", "allow", "classifier")]);
+  await collector.poll();
+  assert.deepEqual(f.drain(), [decision("pi", "block", "classifier")]);
+});
+
+test("does not follow file or directory symlinks or open normal Pi session files", async (t) => {
+  const f = await fixture();
+  t.after(() => rm(f.home, { recursive: true, force: true }));
+  const collector = await f.open();
+  t.after(() => collector.close());
+  await collector.poll();
+  assert.deepEqual(f.drain(), [heartbeat]);
+  const other = join(f.home, "other");
+  const target = join(other, "target-pi-automode.jsonl");
+  await mkdir(other);
+  await writeFile(target, jsonl(pi("classifier", "block")));
+  await writeFile(join(dirname(f.piLog), "session.jsonl"), jsonl(pi("classifier", "block")));
+  await symlink(target, f.piLog);
+  await symlink(other, join(dirname(f.piLog), "nested"));
+  await rm(join(f.home, ".omp"), { recursive: true });
+  await mkdir(join(other, "agent/automode-log"), { recursive: true });
+  await writeFile(join(other, "agent/automode-log/log.jsonl"), jsonl(omp({ decision: "skip" })));
+  await symlink(other, join(f.home, ".omp"));
+  await writeFile(f.memoryLog, jsonl(pi("classifier", "allow")));
+  await collector.poll();
+  assert.deepEqual(f.drain(), [decision("pi", "allow", "classifier")]);
+});
+
+test("the CLI emits a prefixed desktop heartbeat and keeps invalid arguments off both streams", {
+  timeout: 4000,
+}, async (t) => {
+  const f = await fixture();
+  t.after(() => rm(f.home, { recursive: true, force: true }));
+  const program = fileURLToPath(cli);
+  const child = spawn(process.execPath, [program, "--home", f.home, "--state", f.state, "--runtime", "desktop-1"]);
+  const closed = once(child, "close");
+  t.after(() => child.kill());
+  const lines = createInterface({ input: child.stdout });
+  const [first] = await once(lines, "line");
+  assert.equal(first, `${prefix}${JSON.stringify({ ...heartbeat, runtime: "desktop-1" })}`);
+  child.kill();
+  await closed;
+
+  const invalid = spawn(process.execPath, [program, "--home", f.home, "--state", f.state, "--runtime", "private"]);
+  let output = "";
+  invalid.stdout.on("data", (data) => {
+    output += data;
+  });
+  invalid.stderr.on("data", (data) => {
+    output += data;
+  });
+  assert.deepEqual(await once(invalid, "close"), [1, null]);
+  assert.equal(output, "");
+});
