@@ -46,10 +46,11 @@ This is a model-based approval check, not a sandbox. It only sees calls routed t
 Run the optional local projector on Linux with Node.js ≥ 22.19:
 
 ```sh
-node extensions/automode/telemetry.mjs --home /path/to/home --state /path/to/private/offsets.json --runtime desktop-1
+node extensions/automode/telemetry.mjs --home /path/to/home --state /path/to/private/offsets.json --runtime my-host
 ```
 
-`--runtime` accepts `desktop-1` or `paseo-pod`. `--home` and `--state` must be absolute. Use one
+`--runtime` is a label you choose for this collector, copied into every exported line: 1–63 lowercase
+letters, digits or hyphens, not starting with a hyphen. `--home` and `--state` must be absolute. Use one
 collector per checkpoint file and create its private writable parent directory first. Both source
 trees can be mounted read-only. The collector follows no symlinks. It polls approximately every
 eight seconds, reading `*-pi-automode.jsonl` recursively under both `.pi/agent/sessions` and

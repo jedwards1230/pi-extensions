@@ -11,7 +11,7 @@ const HEARTBEAT_MS = 60000;
 const MAX_LINE = 256 * 1024;
 const READ_WINDOW = MAX_LINE * 2;
 const MAX_MS = 120000;
-const RUNTIMES = new Set(["desktop-1", "paseo-pod"]);
+const RUNTIME = /^[a-z0-9][a-z0-9-]{0,62}$/;
 const PI_LOCAL_KINDS = new Set([
   "deterministic-hard-deny",
   "deterministic-path-deny",
@@ -262,8 +262,8 @@ async function saveState(directory, path, runtime, cursors) {
 }
 
 export async function openCollector({ home, state, runtime }, write) {
-  if (!RUNTIMES.has(runtime) || !isAbsolute(home ?? "") || !isAbsolute(state ?? "")) {
-    throw new Error("expected absolute --home and --state and a supported --runtime");
+  if (typeof runtime !== "string" || !RUNTIME.test(runtime) || !isAbsolute(home ?? "") || !isAbsolute(state ?? "")) {
+    throw new Error("expected absolute --home and --state and a valid --runtime label");
   }
   const directory = await openDirectory(dirname(resolve(state)));
   const statePath = `${fdPath(directory)}/${basename(resolve(state))}`;
@@ -288,6 +288,7 @@ export async function openCollector({ home, state, runtime }, write) {
       const baseline = cursors === undefined;
       const current = cursors ?? new Map();
       const seen = new Set();
+      const scanned = new Set();
       const errorsBefore = readErrors;
       let dirty = baseline;
       for (const [rootId, agent, parts, suffix] of ROOTS) {
@@ -323,13 +324,16 @@ export async function openCollector({ home, state, runtime }, write) {
             if (chunk.eof || baseline) idle.set(key, chunk.size);
             else idle.delete(key);
           }
+          scanned.add(rootId);
         } finally {
           await root.close();
         }
       }
+      // Keep offsets for a root that is missing now: its files may come back,
+      // for example after a remount, and must not be exported again.
       if (readErrors === errorsBefore) {
         for (const key of current.keys()) {
-          if (seen.has(key)) continue;
+          if (seen.has(key) || !scanned.has(key.slice(0, key.indexOf(":")))) continue;
           current.delete(key);
           idle.delete(key);
           dirty = true;

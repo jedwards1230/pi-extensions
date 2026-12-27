@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { appendFile, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { openCollector } from "../telemetry.mjs";
 
 const cli = new URL("../telemetry.mjs", import.meta.url);
-const runtime = "paseo-pod";
+const runtime = "agent-pod";
 const prefix = "agent_auto_mode_v1 ";
 const heartbeat = { runtime, kind: "heartbeat", read_errors: 0 };
 const pi = (kind, outcome) => ({ type: "decision", kind, outcome });
@@ -168,6 +168,40 @@ test("baselines complete rows, resumes incomplete and oversized lines, and check
   assert.deepEqual(f.drain(), [decision("pi", "block", "classifier")]);
 });
 
+test("keeps offsets for a source directory that disappears and returns", async (t) => {
+  const f = await fixture();
+  t.after(() => rm(f.home, { recursive: true, force: true }));
+  let collector = await f.open();
+  t.after(() => collector.close());
+  await collector.poll();
+  await writeFile(f.ompLog, jsonl(omp({ source: "local", decision: "error" })));
+  await collector.poll();
+  assert.deepEqual(f.drain(), [heartbeat, decision("omp", "error", "local")]);
+
+  const root = dirname(f.ompLog);
+  await rename(root, `${root}-away`);
+  await writeFile(f.piLog, jsonl(pi("classifier", "allow")));
+  await collector.poll();
+  assert.deepEqual(f.drain(), [decision("pi", "allow", "classifier")]);
+  await collector.close();
+
+  // The checkpoint written while the directory was away must still hold its offsets.
+  await rename(`${root}-away`, root);
+  await appendFile(f.ompLog, jsonl(omp({ source: "local", decision: "skip" })));
+  collector = await f.open();
+  await collector.poll();
+  assert.deepEqual(f.drain(), [decision("omp", "skip", "local"), heartbeat]);
+
+  // A file deleted from a directory that was scanned is still dropped.
+  await rm(f.ompLog);
+  await collector.poll();
+  const { cursors } = JSON.parse(await readFile(f.state, "utf8"));
+  assert.deepEqual(
+    cursors.map(([key]) => key.split(":")[0]),
+    ["pi-sessions"],
+  );
+});
+
 test("does not follow file or directory symlinks or open normal Pi session files", async (t) => {
   const f = await fixture();
   t.after(() => rm(f.home, { recursive: true, force: true }));
@@ -197,23 +231,27 @@ test("the CLI emits a prefixed desktop heartbeat and keeps invalid arguments off
   const f = await fixture();
   t.after(() => rm(f.home, { recursive: true, force: true }));
   const program = fileURLToPath(cli);
-  const child = spawn(process.execPath, [program, "--home", f.home, "--state", f.state, "--runtime", "desktop-1"]);
+  const child = spawn(process.execPath, [program, "--home", f.home, "--state", f.state, "--runtime", "workstation"]);
   const closed = once(child, "close");
   t.after(() => child.kill());
   const lines = createInterface({ input: child.stdout });
   const [first] = await once(lines, "line");
-  assert.equal(first, `${prefix}${JSON.stringify({ ...heartbeat, runtime: "desktop-1" })}`);
+  assert.equal(first, `${prefix}${JSON.stringify({ ...heartbeat, runtime: "workstation" })}`);
   child.kill();
   await closed;
 
-  const invalid = spawn(process.execPath, [program, "--home", f.home, "--state", f.state, "--runtime", "private"]);
-  let output = "";
-  invalid.stdout.on("data", (data) => {
-    output += data;
-  });
-  invalid.stderr.on("data", (data) => {
-    output += data;
-  });
-  assert.deepEqual(await once(invalid, "close"), [1, null]);
-  assert.equal(output, "");
+  for (const label of ["Private Label", "private\n", "-private", "a".repeat(64), undefined]) {
+    const args = [program, "--home", f.home, "--state", f.state];
+    if (label !== undefined) args.push(`--runtime=${label}`);
+    const invalid = spawn(process.execPath, args);
+    let output = "";
+    invalid.stdout.on("data", (data) => {
+      output += data;
+    });
+    invalid.stderr.on("data", (data) => {
+      output += data;
+    });
+    assert.deepEqual(await once(invalid, "close"), [1, null]);
+    assert.equal(output, "");
+  }
 });
