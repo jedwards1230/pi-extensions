@@ -1,6 +1,16 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync } from "node:fs";
+import {
+  chmodSync,
+  linkSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  unlinkSync,
+} from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -95,7 +105,11 @@ test("full traces are private and refuse unsafe trace directories and files", (t
   const alias = join(root, "alias");
   symlinkSync(dir, alias);
   assert.throws(() => appendTrace(alias, row, key));
-  chmodSync(path, 0o644);
+  const twin = join(root, "twin");
+  linkSync(path, twin);
+  assert.throws(() => appendTrace(dir, row, key));
+  unlinkSync(path);
+  symlinkSync(twin, path);
   assert.throws(() => appendTrace(dir, row, key));
   chmodSync(dir, 0o755);
   assert.throws(() => appendTrace(dir, row, key));

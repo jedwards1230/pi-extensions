@@ -31,6 +31,7 @@ Create `automode.json` in the omp agent directory (normally `~/.omp/agent`), or 
 
 Before rollout, verify the configured key permits both models. A rejected Jev request falls back
 to chat; repeated Jev errors in the trace mean the session is not using the intended cascade.
+Jev's [public model catalog](https://docs.typesafe.ai/models) documents the model ID and System One API.
 
 ## Traces and limits
 
@@ -38,4 +39,4 @@ Full JSONL traces contain each check's action, selected policy context, exact mo
 
 Both logging modes send the selected user context, tool name and input to the configured classifier. Use only a proxy and providers approved for that data. Full logging changes local retention, not what the classifier sees.
 
-This is a model-based approval check, not a sandbox. It only sees calls routed through omp's `tool_call` hook. It cannot constrain what an approved shell process or an approved tool does internally. Do not combine it with extensions that rewrite the checked tool inputs. Keep native approval rules and hard denies for consequential operations; an approval by auto mode does not satisfy a separate native approval prompt. Thresholds are starting points, not a production accuracy claim for this prompt and configuration.
+This is a model-based approval check, not a sandbox. It only sees calls routed through omp's `tool_call` hook in sessions that load the extension. omp can omit extensions in restricted subagents and when explicitly launched without extensions. The check cannot constrain what an approved shell process or an approved tool does internally. Do not combine it with extensions that rewrite the checked tool inputs. Keep native approval rules and hard denies for consequential operations; an approval by auto mode does not satisfy a separate native approval prompt. Thresholds are starting points, not a production accuracy claim for this prompt and configuration.
