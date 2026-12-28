@@ -9,6 +9,7 @@ import { askWithDialogs } from "./dialogs.ts";
 import {
   AskParams,
   answerText,
+  cleanLine,
   isAnswered,
   NO_UI,
   normalize,
@@ -79,7 +80,7 @@ export default function ask(pi: ExtensionAPI): void {
     renderCall(args, theme) {
       // Arguments stream in, so any part can still be missing.
       const questions = Array.isArray(args?.questions) ? args.questions : [];
-      const names = questions.map((q, i) => q?.header || q?.id || `Q${i + 1}`).join(", ");
+      const names = questions.map((q, i) => cleanLine(q?.header) || cleanLine(q?.id) || `Q${i + 1}`).join(", ");
       return new Text(theme.fg("toolTitle", theme.bold("ask ")) + theme.fg("muted", names), 0, 0);
     },
 

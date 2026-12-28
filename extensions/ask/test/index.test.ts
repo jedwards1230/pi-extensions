@@ -12,6 +12,7 @@ interface Result {
 interface Tool {
   name: string;
   exposure: string;
+  renderCall(args: unknown, theme: Theme): { render(width: number): string[] };
   execute(
     id: string,
     params: unknown,
@@ -45,6 +46,13 @@ describe("the ask tool", () => {
     assert.equal(tool.name, "ask");
     assert.equal(tool.exposure, "model-only");
     assert.ok(DESCRIPTION.length < 700, `${DESCRIPTION.length} characters are sent with every request`);
+  });
+
+  it("shows a call's headers without escape sequences, also while they stream in", () => {
+    const header = (args: unknown) => register().renderCall(args, theme).render(60).join("").trim();
+    const questions = [{ header: "\x1b[2JStor\x07age" }, { id: "\x1b]0;title\x07name" }, { header: 1 }, null];
+    assert.equal(header({ questions }), "ask Storage, name, Q3, Q4");
+    assert.equal(header({}), "ask");
   });
 
   it("returns the answer from the terminal view", async () => {

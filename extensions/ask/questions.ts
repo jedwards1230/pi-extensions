@@ -80,7 +80,8 @@ function clean(text: string): string {
     .replace(/[^\P{Cc}\n]/gu, "")
     .trim();
 }
-const cleanLine = (text: string) => clean(text).replace(/\s+/g, " ");
+/** `clean`, on one line. Empty for anything but a string: streamed arguments can be incomplete. */
+export const cleanLine = (text: unknown) => (typeof text === "string" ? clean(text).replace(/\s+/g, " ") : "");
 
 /** The UI adds its own free-text row, so a model's "Other" would be a second one that takes no text. */
 const isOther = (label: string) => /^other(\s*\(.*\)|\s*(\.{3}|…))?$/i.test(label);
@@ -89,7 +90,7 @@ const isOther = (label: string) => /^other(\s*\(.*\)|\s*(\.{3}|…))?$/i.test(la
 export function normalize(params: AskParams): Question[] {
   const ids = new Set<string>();
   return params.questions.map((q, i) => {
-    const id = cleanLine(q.id ?? "") || `q${i + 1}`;
+    const id = cleanLine(q.id) || `q${i + 1}`;
     if (ids.has(id)) throw new Error(`Question ids must be unique: "${id}" is used twice.`);
     ids.add(id);
     const question = clean(q.question);
@@ -105,7 +106,7 @@ export function normalize(params: AskParams): Question[] {
       return [{ label, description: clean(o.description ?? "") || undefined, recommended: index === q.recommended }];
     });
     options.sort((a, b) => Number(b.recommended) - Number(a.recommended));
-    return { id, header: cleanLine(q.header ?? "") || `Q${i + 1}`, question, multi: q.multi === true, options };
+    return { id, header: cleanLine(q.header) || `Q${i + 1}`, question, multi: q.multi === true, options };
   });
 }
 
