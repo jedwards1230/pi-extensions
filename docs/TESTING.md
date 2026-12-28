@@ -96,6 +96,19 @@ Pi exits.
 Pi downloads `fd` and `ripgrep` from GitHub when they aren't on `PATH`. Neither is needed here, and
 the check passes with no network.
 
+## The `ask` view
+
+`extensions/ask/test/view.test.ts` drives the view with the bytes a terminal sends, at several widths
+and heights. It can't show how the view sits in Pi's screen or which keys Pi keeps for itself, so when
+you change the view or bump Pi, also look at it in the real UI, at about 40 and 100 columns and in a
+terminal about 20 rows high:
+
+```bash
+pi -e ./extensions/ask/index.ts "Use the ask tool to ask me three sample questions, one of them with multi"
+```
+
+Go through choosing, toggling, typing an Other answer, going back, the review, and Esc.
+
 ## Explicitly avoid
 
 - Testing implementation details instead of behavior. A refactor that keeps behavior identical

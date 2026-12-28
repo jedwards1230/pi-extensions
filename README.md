@@ -5,6 +5,7 @@ Extensions for the [Pi coding agent](https://pi.dev), one directory per extensio
 
 | Extension                                 | What it does                                                                                                              |
 | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| [`ask`](extensions/ask/README.md)         | `ask`: multiple-choice questions for the user, in the terminal and over RPC.                                              |
 | [`litellm`](extensions/litellm/README.md) | A `litellm` provider that discovers the models your LiteLLM proxy key can use, with metadata, and keeps the list current. |
 | [`web`](extensions/web/README.md)         | `web_search` (your SearXNG, or the Brave Search API) and `web_fetch` (a URL as Markdown) tools.                           |
 
