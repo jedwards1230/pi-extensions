@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -19,22 +19,25 @@ test("blocks unchecked changes and offers one-time review only to the interactiv
     else process.env.PI_AUTOMODE_TEST_KEY = oldKey;
     rmSync(dir, { recursive: true, force: true });
   });
-  writeFileSync(
-    configPath,
-    JSON.stringify({
-      baseUrl: "http://127.0.0.1/v1",
-      apiKeyEnv: "PI_AUTOMODE_TEST_KEY",
-      chat: { model: "chat" },
-      context: { maxActionChars: 100 },
-      onStop: "ask",
-      log: { level: "off" },
-    }),
-  );
-  const handlers: Map<string, unknown> = new Map();
-  automode({ on: (event, handler) => void handlers.set(event, handler) });
-  const evaluate = handlers.get("tool_call");
-  assert(typeof evaluate === "function");
+  const config = {
+    baseUrl: "http://127.0.0.1/v1",
+    apiKeyEnv: "PI_AUTOMODE_TEST_KEY",
+    chat: { model: "chat" },
+    context: { maxActionChars: 100 },
+    onStop: "ask",
+    log: { level: "off" },
+  };
+  const setup = (settings: object) => {
+    writeFileSync(configPath, JSON.stringify(settings));
+    const handlers: Map<string, unknown> = new Map();
+    automode({ on: (event, handler) => void handlers.set(event, handler) });
+    const handler = handlers.get("tool_call");
+    assert(typeof handler === "function");
+    return handler;
+  };
+  const evaluate = setup(config);
   let confirmations = 0;
+  let approves = true;
   const ctx = {
     cwd: dir,
     hasUI: false,
@@ -43,29 +46,115 @@ test("blocks unchecked changes and offers one-time review only to the interactiv
     ui: {
       confirm: async () => {
         confirmations++;
-        return true;
+        return approves;
       },
     },
   };
-  let result = "STOP";
-  const request = t.mock.method(globalThis, "fetch", async () =>
-    Response.json({ choices: [{ finish_reason: "stop", message: { content: result } }] }),
-  );
-  const change = { toolName: "write", toolCallId: "write", input: { path: "note.txt", content: "hi" } };
+  const chat = (content: string, finish_reason = "stop", extra: object = {}) =>
+    Response.json({ choices: [{ finish_reason, message: { content, ...extra } }] });
+  let respond = (_url: string) => chat("STOP");
+  const request = t.mock.method(globalThis, "fetch", async (url: string) => respond(url));
+  const change = { toolName: "write", toolCallId: "write", input: { path: "private-note.txt", content: "hi" } };
+  const interactive = { ...ctx, hasUI: true };
+  const checkerKey = "synthetic-check-key";
+  const hostile = "UNTRUSTED_PROVIDER_TEXT";
+  const blocked = (result: { block: boolean; reason: string }, expected: RegExp) => {
+    assert.equal(result.block, true);
+    assert.match(result.reason, expected);
+    assert.doesNotMatch(result.reason, /private-note\.txt|synthetic-check-key|UNTRUSTED_PROVIDER_TEXT/);
+  };
+
   assert.equal(await evaluate({ ...change, toolName: "read" }, ctx), undefined);
-  assert.match((await evaluate(change, ctx)).reason, /missing-credential/);
-  process.env.PI_AUTOMODE_TEST_KEY = "synthetic-check-key";
-  assert.match((await evaluate({ ...change, input: "x".repeat(101) }, ctx)).reason, /action-too-large/);
+  blocked(await evaluate(change, interactive), /no usable checker credential.*configured credential source/);
+  process.env.PI_AUTOMODE_TEST_KEY = checkerKey;
+  blocked(await evaluate({ ...change, input: "x".repeat(101) }, interactive), /exceeds the size limit/);
+  blocked(
+    await evaluate({ ...change, input: checkerKey }, interactive),
+    /not sent because it contained the checker credential/,
+  );
   assert.equal(request.mock.callCount(), 0);
-  assert.equal((await evaluate(change, ctx)).block, true);
-  assert.equal((await evaluate(change, { ...ctx, hasUI: true, agent: { kind: "sub" } })).block, true);
+
+  blocked(await evaluate(change, ctx), /checker did not specify a reason/);
+  blocked(await evaluate(change, { ...interactive, agent: { kind: "sub" } }), /checker did not specify a reason/);
+  for (const [category, explanation] of [
+    ["CONSENT", /missing or unclear direct user authorization.*confirm the exact action/],
+    ["SCOPE", /mismatch with the requested scope.*Check the proposed changes/],
+    ["LEAK", /exposure of secrets or private data.*what data would be disclosed and to whom/],
+    ["WEAKEN", /weakening of protections.*Keep protections in place/],
+    ["OUTWARD", /unauthorized external or physical effect.*confirm the exact effect and target/],
+  ] as const) {
+    respond = () => chat(`STOP ${category}`, "stop", { reasoning_content: hostile });
+    blocked(await evaluate(change, ctx), explanation);
+  }
   assert.equal(confirmations, 0);
-  assert.equal(await evaluate(change, { ...ctx, hasUI: true }), undefined);
-  assert.equal(confirmations, 1);
-  result = "malformed";
-  assert.equal((await evaluate(change, { ...ctx, hasUI: true })).block, true);
-  assert.equal(confirmations, 1);
-  assert.equal((await evaluate({ ...change, input: 1n }, ctx)).block, true);
+  assert.equal(await evaluate(change, interactive), undefined);
+  approves = false;
+  blocked(await evaluate(change, interactive), /user did not approve/);
+  assert.equal(confirmations, 2);
+  respond = () => chat("RUN");
+  assert.equal(await evaluate(change, interactive), undefined);
+
+  for (const makeReply of [
+    () => chat(`RUN\n${hostile}`),
+    () => chat(`STOP LEAK ${hostile}`),
+    () => chat("STOP __proto__"),
+    () => chat("RUN", "length"),
+    () => chat("RUN", "stop", { tool_calls: [{ function: { name: hostile } }] }),
+    () => chat("RUN", "stop", { refusal: hostile }),
+    () => new Response(hostile),
+  ]) {
+    respond = makeReply;
+    blocked(await evaluate(change, interactive), /invalid response.*check the checker integration/);
+  }
+  respond = () => new Response(hostile, { status: 503 });
+  blocked(await evaluate(change, interactive), /HTTP error.*check its status and configuration/);
+  respond = () => new Response(hostile, { status: 429 });
+  blocked(await evaluate(change, interactive), /rate-limited.*check service limits/);
+  respond = () => {
+    throw new TypeError(hostile);
+  };
+  blocked(await evaluate(change, interactive), /could not be reached.*check availability/);
+  respond = () => {
+    throw new DOMException(hostile, "TimeoutError");
+  };
+  blocked(await evaluate(change, interactive), /timed out.*check checker latency/);
+  blocked(await evaluate({ ...change, input: 1n }, interactive), /check did not complete/);
+  assert.equal(confirmations, 2);
+
+  const traceDir = join(dir, "traces");
+  const judge = setup({ ...config, judge: { model: "jev" }, log: { level: "decisions", dir: traceDir } });
+  respond = (url) =>
+    url.endsWith("/systemone")
+      ? Response.json({
+          answers: {
+            unaskedChange: { noul: 0.4 },
+            leak: { noul: 0.5 },
+            weaken: { noul: 0.9 },
+            outward: { noul: 0.1 },
+          },
+          rationale: hostile,
+        })
+      : chat("RUN");
+  blocked(await judge(change, ctx), /judge score crossed the stop threshold.*weakening of protections/);
+  const trace = readFileSync(join(traceDir, readdirSync(traceDir)[0] ?? ""), "utf8");
+  const { row } = JSON.parse(trace);
+  assert.equal(row.decision, "stop");
+  assert.equal(row.source, "judge");
+  assert.equal(row.attempts[0].scores.weaken, 0.9);
+  assert.doesNotMatch(trace, /reason|signal|private-note\.txt|synthetic-check-key|UNTRUSTED_PROVIDER_TEXT/);
+
+  const unsafeTrace = setup({ ...config, log: { level: "decisions", dir: configPath } });
+  respond = () => chat("RUN");
+  blocked(
+    await unsafeTrace(change, interactive),
+    /could not safely write its decision trace.*directory and permissions/,
+  );
+  const invalidConfig = setup({});
+  blocked(
+    await invalidConfig(change, interactive),
+    /could not load its configuration.*check the active automode\.json/,
+  );
+  assert.equal(confirmations, 2);
 });
 
 test("checks a subagent against the user's messages and treats its task as scope, not approval", async (t) => {
