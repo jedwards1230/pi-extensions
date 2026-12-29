@@ -86,7 +86,13 @@ export function typedAnswers(input: unknown, content: unknown): string[] {
   const visible = source.replace(TAG, "");
   if (!json || visible.includes("<") || source.includes("&")) return [];
   const written = [wordsOnly(source), wordsOnly(visible)];
-  return Object.values(JSON.parse(json) as Record<string, unknown>)
+  let data: Record<string, unknown>;
+  try {
+    data = JSON.parse(json);
+  } catch {
+    return [];
+  }
+  return Object.values(data)
     .flat()
     .filter((answer): answer is string => typeof answer === "string")
     .map((answer) => answer.trim())

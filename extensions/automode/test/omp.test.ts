@@ -317,6 +317,7 @@ test("counts only form answers the agent did not write", () => {
     [{ questions: [] }, [{ type: "text", text: 'User answers:\n{\n  "q": "yes"\n}' }]],
     [{ html: radio }, [{ type: "text", text: "Ask input was cancelled" }]],
     [{ html: radio }, []],
+    [{ html: radio }, [{ type: "text", text: 'User answers:\n{\n  q: "yes"\n}' }]],
   ]) {
     assert.deepEqual(typedAnswers(input, content), []);
   }
