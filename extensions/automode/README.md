@@ -29,6 +29,17 @@ Create `automode.json` in the omp agent directory (normally `~/.omp/agent`), or 
 | `rules`                   | `environment` and `unaskedChange`, `leak`, `weaken`, `outward` question groups (`stop` and `run` lists). Omitted lists use defaults; `$defaults` expands the default list in overrides.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `log`                     | `off`, `decisions` (default), or `full`; `dir` defaults to `automode-log` under the agent directory. Use a directory under a trusted parent, not a shared writable parent.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 
+`context.assistantProposalChars` bounds the visible assistant excerpt to 2,000 characters by
+default (0–8,000; set to `0` to turn it off). When the main session finishes on a visible
+assistant message, the checker can use that one excerpt to resolve a subsequent direct reply
+like “do that.” The reply must match interactive or RPC input and the plain text actually
+delivered for the next prompt. The excerpt is only a quote, not approval. A different target,
+destination or other material change needs its own user authorization; ambiguous references or
+clipped proposals do not count as approval. Thinking, tool inputs and results, attachments, and
+old transcript history do not supply excerpts. Streaming or unfinished replies, an intervening
+message, queue ambiguity, or a session or branch change can also leave the checker without an
+excerpt. Subagents do not receive the parent's excerpt.
+
 Before rollout, verify the configured key permits both models. A rejected Jev request falls back
 to chat; repeated Jev errors in the trace mean the session is not using the intended cascade.
 Jev's [public model catalog](https://docs.typesafe.ai/models) documents the model ID and System One API.
@@ -37,7 +48,12 @@ Jev's [public model catalog](https://docs.typesafe.ai/models) documents the mode
 
 Full JSONL traces contain each check's action, selected policy context, exact model requests and raw responses, model scores, latency, decision and any subsequent `ask` answer. Skips and locally rejected oversized actions have metadata only. The checker bearer key is not written to traces; other data entered in commands or prompts can still contain credentials or personal information. The local files are `0600` in a `0700` directory on Unix. An unsafe path or write failure blocks calls rather than silently losing the trace. Rotate and retain logs separately; do not feed the raw logs into a training pipeline. Treat model decisions as predictions, and keep human corrections separate as labels.
 
-Both logging modes send the selected user context, tool name and input to the configured classifier, and for a subagent also the task its parent gave it. Use only a proxy and providers approved for that data. Full logging changes local retention, not what the classifier sees.
+Regardless of logging level, the configured checker endpoints receive the selected user context,
+tool name and input. A main-session check also includes the bounded assistant excerpt if paired
+with the latest direct user reply. A subagent check instead includes the task its parent gave it.
+Visible assistant text can still quote private data: use only a proxy and providers approved for
+that data. The extension writes the excerpt only to `full` check traces, alongside the other
+selected context and model requests. `decisions` keeps metadata only; `off` keeps no traces.
 
 This is a model-based approval check, not a sandbox. It only sees calls routed through omp's `tool_call` hook in sessions that load the extension. omp can omit extensions in restricted subagents and when explicitly launched without extensions. The check cannot constrain what an approved shell process or an approved tool does internally. Do not combine it with extensions that rewrite the checked tool inputs. Keep native approval rules and hard denies for consequential operations; an approval by auto mode does not satisfy a separate native approval prompt. Thresholds are starting points, not a production accuracy claim for this prompt and configuration.
 
