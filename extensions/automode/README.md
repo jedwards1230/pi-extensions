@@ -42,7 +42,8 @@ one-time review still shows the exact action. Explanations are not included in t
 
 Text the user types into one of omp's `ask` forms in the main session counts as a direct message, under the
 same limits. omp does not mark which answers were typed, and the agent writes the form, so an answer counts only if
-its words appear nowhere in the form. Picking an option adds nothing, since the agent wrote that text. Neither does a
+its words appear nowhere in the form, markup included. A short answer such as `stop` or `2` can match by chance and
+be ignored, so give approval or limits in a full sentence. Picking an option adds nothing, since the agent wrote that text. Neither does a
 form that timed out, was shown by a script, or contains markup that can't be read with certainty (comments, malformed
 tags, character references other than common punctuation).
 
