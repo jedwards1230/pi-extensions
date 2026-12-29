@@ -106,8 +106,15 @@ the collector reports `kind: "guard_approval"` with `agent: "omp"` and no Auto M
 and `error` carry `ms`, a nonnegative integer elapsed time. Approval is not evidence that a tool ran
 or succeeded. These records do not represent native approvals, Pi, or Auto Mode classifier verdicts.
 
+The same files can hold `kind: "guard_block"` records, also with `agent: "omp"` and no version labels,
+for guards that blocked a call without asking. There is one per guard and cause; those from one call
+share a `request`. `guard` is one of the three names above, never `multiple`. `cause` is `timeout` (the
+guard hit its time limit), `error` (it crashed, needed a missing program, or gave an unusable answer), or
+`policy` (it answered with a deny).
+
 No tools, arguments, prompts, responses, paths, timestamps, policy text or raw errors appear in the
-stream. The guard request UUID is the only per-request identifier exported. Unknown records,
+stream. The guard request UUID is the only per-request identifier exported; a session ID in a guard
+record stays in the local file. Unknown records,
 malformed JSON and lines over 256 KiB are ignored. On the first successful
 scan, complete records already present are skipped. A bounded, unfinished line is held until
 its newline arrives; new files start at byte zero. The first scan has to list every directory: while one
