@@ -90,8 +90,18 @@ hash in the trace record, with or without `--versions`.
 | `check`     | `agent`: `pi` or `omp`; `stage`: `pi-classifier`, `jev`, or `haiku`; `status`: `ok` or `error`; `ms`: finite duration between 0 and 120,000. Pi emits one combined check per classifier record, including all retries. A successful policy block is `ok`; a fail-closed classifier failure is `error`. omp emits one check for each recorded judge or chat attempt. `model`, the configured checker model, is present if the trace has it; omp records it only at the `full` log level. |
 | `version`   | `agent`, plus the `--versions` fields given for it. Emitted with each heartbeat.                                                                                                                                                                                                                                                                                                                                                                                                        |
 
-No tools, arguments, prompts, responses, paths, IDs, timestamps, policy text or raw errors appear in the
-stream. Unknown records, malformed JSON and lines over 256 KiB are ignored. On the first successful
+Separately, if the installed omp harness guards write `guard-*.jsonl` files into the omp log tree,
+the collector reports `kind: "guard_approval"` with `agent: "omp"` and no Auto Mode version labels.
+`request` is a random UUIDv4 shared by events from one approval; `guard` is
+`precommit-default-branch-guard`, `worktree-remove-guard`, `file-protection`, or `multiple`.
+`reason` is `default_branch`, `unresolved_target`, or `guard_policy`. `event` is `requested`,
+`approved`, `denied`, `dismissed`, `unattended`, or `error`. Only `approved`, `denied`, `dismissed`,
+and `error` carry `ms`, a nonnegative integer elapsed time. Approval is not evidence that a tool ran
+or succeeded. These records do not represent native approvals, Pi, or Auto Mode classifier verdicts.
+
+No tools, arguments, prompts, responses, paths, timestamps, policy text or raw errors appear in the
+stream. The guard request UUID is the only per-request identifier exported. Unknown records,
+malformed JSON and lines over 256 KiB are ignored. On the first successful
 scan, complete records already present are skipped. A bounded, unfinished line is held until
 its newline arrives; new files start at byte zero. The first scan has to list every directory: while one
 cannot be listed, `read_errors` rises, nothing is exported, and records written in the meantime are

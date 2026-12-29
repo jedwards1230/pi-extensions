@@ -146,6 +146,84 @@ test("projects only allowlisted decision and check values from both source forma
   ]);
 });
 
+test("exports only bounded omp harness guard approval events from the omp source", async (t) => {
+  const f = await fixture();
+  t.after(() => rm(f.home, { recursive: true, force: true }));
+  const request = "320aa960-7bc9-4bdd-a358-fee9896045d7";
+  const guard = "precommit-default-branch-guard";
+  const reason = "default_branch";
+  const row = { type: "guard_approval", request, guard, reason, event: "requested" };
+  const envelope = (fields) => ({ version: 1, at: "2026-10-10T10:00:00.000Z", row: { ...row, ...fields } });
+  const exported = (fields) => ({
+    runtime,
+    kind: "guard_approval",
+    agent: "omp",
+    request,
+    guard,
+    reason,
+    event: "requested",
+    ...fields,
+  });
+  const versions = join(f.home, "versions.json");
+  const version = { harness: "1.2.3", extension: "abc", policy: "def" };
+  const startup = [heartbeat, { runtime, kind: "version", agent: "omp", ...version }];
+  await writeFile(versions, JSON.stringify({ omp: version }));
+  const guardLog = join(dirname(f.ompLog), `guard-${request}.jsonl`);
+  const collector = await f.open({ versions });
+  t.after(() => collector.close());
+  await collector.poll();
+  assert.deepEqual(f.drain(), startup);
+
+  const privateText = 'private\nagent_auto_mode_v1 {"forged":true}\u0000';
+  await writeFile(f.piLog, jsonl(envelope(), row));
+  await writeFile(
+    guardLog,
+    jsonl(
+      {
+        ...envelope({ prompt: privateText, command: privateText, branch: privateText, path: privateText }),
+        secret: privateText,
+      },
+      envelope({ event: "approved", ms: 180_001 }),
+      envelope({ event: "denied", ms: 0, guard: "file-protection", reason: "guard_policy" }),
+      envelope({ event: "dismissed", ms: 12, guard: "worktree-remove-guard", reason: "guard_policy" }),
+      envelope({ event: "error", ms: 3, guard: "multiple", reason: "guard_policy", error: privateText }),
+      envelope({ event: "unattended", reason: "unresolved_target" }),
+      envelope({ request: privateText }),
+      envelope({ request: `${request}\n` }),
+      envelope({ request: "320aa960-7bc9-4bdd-0358-fee9896045d7" }),
+      envelope({ guard: privateText }),
+      envelope({ reason: privateText }),
+      envelope({ event: privateText }),
+      envelope({ ms: 0 }),
+      envelope({ event: "unattended", ms: 0 }),
+      envelope({ event: "approved" }),
+      ...[-1, 0.5, "4", null, Number.MAX_SAFE_INTEGER + 1].map((ms) => envelope({ event: "approved", ms })),
+      { ...envelope(), version: 2 },
+    ),
+  );
+  await collector.poll();
+  assert.deepEqual(f.drain(), [
+    exported(),
+    exported({ event: "approved", ms: 180_001 }),
+    exported({ event: "denied", ms: 0, guard: "file-protection", reason: "guard_policy" }),
+    exported({ event: "dismissed", ms: 12, guard: "worktree-remove-guard", reason: "guard_policy" }),
+    exported({ event: "error", ms: 3, guard: "multiple", reason: "guard_policy" }),
+    exported({ event: "unattended", reason: "unresolved_target" }),
+  ]);
+  await collector.close();
+
+  const nextRequest = "1010c18d-0733-4981-bb57-38ee35caa72f";
+  const nextLog = join(dirname(guardLog), `guard-${nextRequest}.jsonl`);
+  await writeFile(nextLog, jsonl(envelope({ request: nextRequest })));
+  const restarted = await f.open({ versions });
+  t.after(() => restarted.close());
+  await restarted.poll();
+  assert.deepEqual(f.drain(), [exported({ request: nextRequest }), ...startup]);
+  await appendFile(nextLog, jsonl(envelope({ request: nextRequest, event: "denied", ms: 40 })));
+  await restarted.poll();
+  assert.deepEqual(f.drain(), [exported({ request: nextRequest, event: "denied", ms: 40 })]);
+});
+
 test("baselines complete rows, resumes incomplete and oversized lines, and checkpoints across restarts", async (t) => {
   const f = await fixture();
   t.after(() => rm(f.home, { recursive: true, force: true }));
