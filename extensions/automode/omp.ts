@@ -68,6 +68,8 @@ const clip = (text: string, limit: number) =>
 
 // A tag whose quotes can't be misread. Anything else that opens with "<" is left behind, and the form is refused.
 const TAG = /<\/?[a-z][a-z0-9-]*(?:\s+[^\s"'=<>/]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*\s*\/?>/gi;
+// omp drops scripts, but a client that shows the form as a live page could let one fill in an answer.
+const ACTIVE = /<script|\bon[a-z]+\s*=|javascript:|\\/i;
 const PUNCTUATION = /&(?:amp|lt|gt|quot|apos|#39|nbsp|ndash|mdash|hellip|middot|bull|times|larr|rarr|[lr][sd]quo);/g;
 const wordsOnly = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
 
@@ -84,7 +86,7 @@ export function typedAnswers(input: unknown, content: unknown): string[] {
   const json = /^User answers:\n(\{\n[\s\S]*?\n\})(?:\n|$)/.exec(text)?.[1];
   const source = html.replace(PUNCTUATION, " ");
   const visible = source.replace(TAG, "");
-  if (!json || visible.includes("<") || source.includes("&")) return [];
+  if (!json || visible.includes("<") || source.includes("&") || ACTIVE.test(source)) return [];
   const written = [wordsOnly(source), wordsOnly(visible)];
   let data: Record<string, unknown>;
   try {
