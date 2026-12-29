@@ -180,7 +180,13 @@ test("exports only bounded omp harness guard approval events from the omp source
     guardLog,
     jsonl(
       {
-        ...envelope({ prompt: privateText, command: privateText, branch: privateText, path: privateText }),
+        ...envelope({
+          prompt: privateText,
+          command: privateText,
+          branch: privateText,
+          path: privateText,
+          session: privateText,
+        }),
         secret: privateText,
       },
       envelope({ event: "approved", ms: 180_001 }),
@@ -222,6 +228,51 @@ test("exports only bounded omp harness guard approval events from the omp source
   await appendFile(nextLog, jsonl(envelope({ request: nextRequest, event: "denied", ms: 40 })));
   await restarted.poll();
   assert.deepEqual(f.drain(), [exported({ request: nextRequest, event: "denied", ms: 40 })]);
+});
+
+test("exports omp harness guard blocks without the session or anything unknown", async (t) => {
+  const f = await fixture();
+  t.after(() => rm(f.home, { recursive: true, force: true }));
+  const request = "320aa960-7bc9-4bdd-a358-fee9896045d7";
+  const session = "0199f0c2-session";
+  const row = { type: "guard_block", request, guard: "file-protection", cause: "error", session };
+  const envelope = (fields) => ({ version: 1, at: "2026-10-10T10:00:00.000Z", row: { ...row, ...fields } });
+  const exported = (guard, cause) => ({ runtime, kind: "guard_block", agent: "omp", request, guard, cause });
+  const versions = join(f.home, "versions.json");
+  await writeFile(versions, JSON.stringify({ omp: { harness: "1.2.3" } }));
+  const lines = [];
+  const collector = await openCollector({ home: f.home, state: f.state, runtime, versions }, (line) => {
+    lines.push(line);
+  });
+  t.after(() => collector.close());
+  await collector.poll();
+  lines.length = 0;
+
+  const privateText = "private text";
+  await writeFile(f.piLog, jsonl(envelope(), row));
+  await writeFile(
+    join(dirname(f.ompLog), `guard-${request}.jsonl`),
+    jsonl(
+      { ...envelope({ message: privateText, command: privateText, path: privateText, reason: privateText }), session },
+      envelope({ guard: "precommit-default-branch-guard", cause: "timeout" }),
+      envelope({ guard: "worktree-remove-guard", cause: "policy", session: undefined }),
+      ...["multiple", privateText, undefined, ["file-protection"]].map((guard) => envelope({ guard })),
+      ...[privateText, undefined, null, ["error"], "constructor"].map((cause) => envelope({ cause })),
+      ...[privateText, `${request}\n`, undefined, [request]].map((id) => envelope({ request: id })),
+      envelope({ type: "guard_unknown" }),
+      { ...envelope(), version: 2 },
+    ),
+  );
+  await collector.poll();
+  assert.deepEqual(
+    lines.map((line) => JSON.parse(line.slice(prefix.length))),
+    [
+      exported("file-protection", "error"),
+      exported("precommit-default-branch-guard", "timeout"),
+      exported("worktree-remove-guard", "policy"),
+    ],
+  );
+  assert.doesNotMatch(lines.join(""), /session|private/);
 });
 
 test("baselines complete rows, resumes incomplete and oversized lines, and checkpoints across restarts", async (t) => {

@@ -22,6 +22,7 @@ const GUARD_REQUEST = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[
 const GUARDS = new Set(["precommit-default-branch-guard", "worktree-remove-guard", "file-protection", "multiple"]);
 const GUARD_REASONS = new Set(["default_branch", "unresolved_target", "guard_policy"]);
 const TIMED_GUARD_EVENTS = new Set(["approved", "denied", "dismissed", "error"]);
+const GUARD_BLOCK_CAUSES = new Set(["timeout", "error", "policy"]);
 const PI_LOCAL_KINDS = new Set([
   "deterministic-hard-deny",
   "deterministic-path-deny",
@@ -54,6 +55,13 @@ function projectGuard({ request, guard, reason, event, ms }) {
     if (ms !== undefined) return;
   } else if (!TIMED_GUARD_EVENTS.has(event) || !Number.isSafeInteger(ms) || ms < 0) return;
   return { kind: "guard_approval", agent: "omp", request, guard, reason, event, ...(ms === undefined ? {} : { ms }) };
+}
+
+// "multiple" is for approvals only: each guard that blocks gets its own row.
+function projectGuardBlock({ request, guard, cause }) {
+  if (!matching(GUARD_REQUEST, request) || !GUARDS.has(guard) || guard === "multiple") return;
+  if (!GUARD_BLOCK_CAUSES.has(cause)) return;
+  return { kind: "guard_block", agent: "omp", request, guard, cause };
 }
 
 // Project only literals and validated values; never forward the source payload.
@@ -89,6 +97,11 @@ function* project(agent, record) {
   if (row?.type === "guard_approval") {
     const approval = projectGuard(row);
     if (approval) yield approval;
+    return;
+  }
+  if (row?.type === "guard_block") {
+    const block = projectGuardBlock(row);
+    if (block) yield block;
     return;
   }
   if (row?.type !== "decision") return;
@@ -404,7 +417,7 @@ export async function openCollector({ home, state, runtime, versions: versionsPa
             const next =
               chunk.cursor ??
               (await consume(agent, chunk, (row) =>
-                emit(row.kind === "guard_approval" ? row : { ...versions[agent], ...row }),
+                emit(row.kind.startsWith("guard_") ? row : { ...versions[agent], ...row }),
               ));
             const old = current.get(key);
             if (old?.[0] !== next[0] || old[1] !== next[1]) {
