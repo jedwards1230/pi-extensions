@@ -24,7 +24,7 @@ interface Events {
   input: { text: string; source: "interactive" | "rpc" | "extension" };
   before_agent_start: { reason: "prompt" | "revive"; prompt: string };
   tool_call: Call;
-  tool_result: Call & { isError: boolean };
+  tool_result: Call & { isError: boolean; content?: unknown };
   session_shutdown: unknown;
 }
 
@@ -65,6 +65,36 @@ interface OmpExtension {
 
 const clip = (text: string, limit: number) =>
   text.length > limit ? `${text.slice(0, limit)}\n[clipped: ${text.length - limit} more characters]` : text;
+
+// A tag whose quotes can't be misread. Anything else that opens with "<" is left behind, and the form is refused.
+const TAG = /<\/?[a-z][a-z0-9-]*(?:\s+[^\s"'=<>/]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*\s*\/?>/gi;
+const PUNCTUATION = /&(?:amp|lt|gt|quot|apos|#39|nbsp|ndash|mdash|hellip|middot|bull|times|larr|rarr|[lr][sd]quo);/g;
+const wordsOnly = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+
+/**
+ * What the user typed into an `ask` form. The agent writes the form, including every option, default and
+ * hidden value, and omp doesn't mark which answers were typed. So only an answer whose words appear nowhere
+ * in the form counts, and a form that can't be read with certainty yields nothing.
+ */
+export function typedAnswers(input: unknown, content: unknown): string[] {
+  const html = (input as { html?: unknown } | undefined)?.html;
+  const text = Array.isArray(content) && content[0]?.type === "text" ? content[0].text : undefined;
+  if (typeof html !== "string" || typeof text !== "string") return [];
+  // JSON.stringify(data, null, 2): the first line that is only "}" closes it. Option notes may follow.
+  const json = /^User answers:\n(\{\n[\s\S]*?\n\})(?:\n|$)/.exec(text)?.[1];
+  const source = html.replace(PUNCTUATION, " ");
+  const visible = source.replace(TAG, "");
+  if (!json || visible.includes("<") || source.includes("&")) return [];
+  const written = [wordsOnly(source), wordsOnly(visible)];
+  return Object.values(JSON.parse(json) as Record<string, unknown>)
+    .flat()
+    .filter((answer): answer is string => typeof answer === "string")
+    .map((answer) => answer.trim())
+    .filter((answer) => {
+      const words = wordsOnly(answer);
+      return words !== "" && !written.some((form) => form.includes(words));
+    });
+}
 
 type ChatStop = Extract<Verdict, { decision: "stop"; source: "chat" }>;
 
@@ -147,6 +177,11 @@ export default function (omp: OmpExtension): void {
     return fresh;
   };
 
+  const addMessage = (state: SessionState, text: string) => {
+    state.messages.push(text);
+    if (state.messages.length > cfg.context.userMessages) state.messages.shift();
+  };
+
   omp.on("input", (event, ctx) => {
     if (ctx.agent.kind === "main" && (event.source === "interactive" || event.source === "rpc")) {
       const text = event.text.trim();
@@ -170,8 +205,7 @@ export default function (omp: OmpExtension): void {
       state.messages.length = 0;
       return;
     }
-    state.messages.push(text);
-    if (state.messages.length > cfg.context.userMessages) state.messages.shift();
+    addMessage(state, text);
   });
   omp.on("session_shutdown", (_event, ctx) => {
     const id = ctx.sessionManager.getSessionId();
@@ -179,13 +213,19 @@ export default function (omp: OmpExtension): void {
     if (agentId !== undefined && agents.get(agentId)?.state === sessions.get(id)) agents.delete(agentId);
     sessions.delete(id);
   });
-  if (cfg.context.toolCalls > 0) {
-    omp.on("tool_result", (event, ctx) => {
-      const state = session(ctx);
+  omp.on("tool_result", (event, ctx) => {
+    const state = session(ctx);
+    // A call with a parent came from a script, which can define its own "ask".
+    if (event.toolName === "ask" && !event.isError && !event.parentToolCallId && ctx.agent.kind === "main") {
+      for (const answer of typedAnswers(event.input, event.content)) {
+        if (answer.length <= cfg.context.userMessageChars) addMessage(state, answer);
+      }
+    }
+    if (cfg.context.toolCalls > 0) {
       state.previous.push({ tool: event.toolName.slice(0, cfg.context.toolCallChars), isError: event.isError });
       if (state.previous.length > cfg.context.toolCalls) state.previous.shift();
-    });
-  }
+    }
+  });
 
   omp.on("tool_call", async (event, ctx) => {
     const identity = {

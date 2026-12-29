@@ -40,6 +40,12 @@ risk signal, not a model explanation. Auto mode describes these stops and check 
 local text, without quoting checker output or tool arguments in the blocked tool result. Existing
 one-time review still shows the exact action. Explanations are not included in telemetry.
 
+Text the user types into one of omp's `ask` forms in the main session counts as a direct message, under the
+same limits. omp does not mark which answers were typed, and the agent writes the form, so an answer counts only if
+its words appear nowhere in the form. Picking an option adds nothing, since the agent wrote that text. Neither does a
+form that timed out, was shown by a script, or contains markup that can't be read with certainty (comments, malformed
+tags, character references other than common punctuation).
+
 ## Traces and limits
 
 Full JSONL traces contain each check's action, selected policy context, exact model requests and raw responses, model scores, latency, decision and any subsequent `ask` answer. Skips and locally rejected oversized actions have metadata only. The checker bearer key is not written to traces; other data entered in commands or prompts can still contain credentials or personal information. The local files are `0600` in a `0700` directory on Unix. An unsafe path or write failure blocks calls rather than silently losing the trace. Rotate and retain logs separately; do not feed the raw logs into a training pipeline. Treat model decisions as predictions, and keep human corrections separate as labels.
