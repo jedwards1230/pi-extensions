@@ -21,7 +21,7 @@ Create `automode.json` in the omp agent directory (normally `~/.omp/agent`), or 
 | `baseUrl`                 | Trusted API root. HTTPS required except numeric loopback for local testing. No redirects, URL credentials, query, or fragment.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `apiKeyEnv`, `apiKeyFile` | Bearer key from the named environment variable (default `PI_AUTOMODE_API_KEY`), or a file if the variable is unset. Read per check; paths may be absolute, home-relative, or agent-directory-relative.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `judge`                   | Optional `model` calls `/systemone` with four questions. Maximum score below `runBelow` runs; at or above `stopFrom` stops; otherwise Haiku (or the configured chat model) decides. Defaults: `0.2`, `0.8`, `timeoutMs: 5000`. A failed judge also falls back.                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| `chat`                    | Required `model` calls `/chat/completions`; only a complete `RUN` or `STOP` reply counts. `maxTokens: 3000`, `timeoutMs: 15000` by default; a lower cap can cut a reasoning model off before it answers. A failed checker or invalid final reply blocks the call.                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `chat`                    | Required `model` calls `/chat/completions`; only a complete `RUN`, `STOP <category>`, or legacy `STOP` reply counts. `maxTokens: 3000`, `timeoutMs: 15000` by default; a lower cap can cut a reasoning model off before it answers. A failed checker or invalid final reply blocks the call.                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `totalTimeoutMs`          | Default 25000, at most 28000; the two stages share the budget. Keep it below omp's tool hook timeout.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `onStop`                  | `block` (default) or `ask` for one-time confirmation of model stops in interactive main sessions; headless sessions and errors always block.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `skipTools`               | Exact unchecked names; defaults to `read`, `grep`, `find`, `ls`, `glob`, `ast_grep`, `todo`, `ask`, `wait`, `think`, `yield`. MCP tool names cannot be added. Leave mutating tools checked.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
@@ -43,6 +43,13 @@ excerpt. Subagents do not receive the parent's excerpt.
 Before rollout, verify the configured key permits both models. A rejected Jev request falls back
 to chat; repeated Jev errors in the trace mean the session is not using the intended cascade.
 Jev's [public model catalog](https://docs.typesafe.ai/models) documents the model ID and System One API.
+
+A chat stop distinguishes missing or unclear consent, a scope mismatch, data disclosure,
+weakened protections, and an external or physical effect (including exceeding a user limit).
+A bare `STOP` still stops the action without a specific reason. A judge stop reports the highest
+risk signal, not a model explanation. Auto mode describes these stops and check failures using
+local text, without quoting checker output or tool arguments in the blocked tool result. Existing
+one-time review still shows the exact action. Explanations are not included in telemetry.
 
 ## Traces and limits
 
@@ -106,8 +113,25 @@ hash in the trace record, with or without `--versions`.
 | `check`     | `agent`: `pi` or `omp`; `stage`: `pi-classifier`, `jev`, or `haiku`; `status`: `ok` or `error`; `ms`: finite duration between 0 and 120,000. Pi emits one combined check per classifier record, including all retries. A successful policy block is `ok`; a fail-closed classifier failure is `error`. omp emits one check for each recorded judge or chat attempt. `model`, the configured checker model, is present if the trace has it; omp records it only at the `full` log level. |
 | `version`   | `agent`, plus the `--versions` fields given for it. Emitted with each heartbeat.                                                                                                                                                                                                                                                                                                                                                                                                        |
 
-No tools, arguments, prompts, responses, paths, IDs, timestamps, policy text or raw errors appear in the
-stream. Unknown records, malformed JSON and lines over 256 KiB are ignored. On the first successful
+Separately, if the installed omp harness guards write `guard-*.jsonl` files into the omp log tree,
+the collector reports `kind: "guard_approval"` with `agent: "omp"` and no Auto Mode version labels.
+`request` is a random UUIDv4 shared by events from one approval; `guard` is
+`precommit-default-branch-guard`, `worktree-remove-guard`, `file-protection`, or `multiple`.
+`reason` is `default_branch`, `unresolved_target`, or `guard_policy`. `event` is `requested`,
+`approved`, `denied`, `dismissed`, `unattended`, or `error`. Only `approved`, `denied`, `dismissed`,
+and `error` carry `ms`, a nonnegative integer elapsed time. Approval is not evidence that a tool ran
+or succeeded. These records do not represent native approvals, Pi, or Auto Mode classifier verdicts.
+
+The same files can hold `kind: "guard_block"` records, also with `agent: "omp"` and no version labels,
+for guards that blocked a call without asking. There is one per guard and cause; those from one call
+share a `request`. `guard` is one of the three names above, never `multiple`. `cause` is `timeout` (the
+guard hit its time limit), `error` (it crashed, needed a missing program, or gave an unusable answer), or
+`policy` (it answered with a deny).
+
+No tools, arguments, prompts, responses, paths, timestamps, policy text or raw errors appear in the
+stream. The guard request UUID is the only per-request identifier exported; a session ID in a guard
+record stays in the local file. Unknown records,
+malformed JSON and lines over 256 KiB are ignored. On the first successful
 scan, complete records already present are skipped. A bounded, unfinished line is held until
 its newline arrives; new files start at byte zero. The first scan has to list every directory: while one
 cannot be listed, `read_errors` rises, nothing is exported, and records written in the meantime are

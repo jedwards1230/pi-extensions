@@ -40,7 +40,8 @@ test("routes judge results and fails closed on an invalid or unavailable fallbac
     paths.push(req.url ?? "");
     if (req.url === "/v1/systemone") res.end(JSON.stringify(judgeReply));
     else if (chatReply !== undefined) res.end(JSON.stringify(chatReply));
-    // An unresponsive checker is cancelled by the shared deadline.
+    // A checker that never finishes its body is cancelled by the shared deadline.
+    else res.writeHead(200).flushHeaders();
   });
   server.listen(0, "127.0.0.1");
   t.after(() => {
@@ -66,20 +67,25 @@ test("routes judge results and fails closed on an invalid or unavailable fallbac
   ] as const) {
     judgeReply = answers(score);
     paths.length = 0;
-    assert.deepEqual(await decide(cfg, key, action, []), { decision, source: "judge" });
+    assert.deepEqual(await decide(cfg, key, action, []), {
+      decision,
+      source: "judge",
+      ...(decision === "stop" && { signal: "unaskedChange" }),
+    });
     assert.deepEqual(paths, ["/v1/systemone"]);
   }
-  for (const [output, response, decision] of [
-    [answers(0.2), reply("RUN"), "run"],
-    [{ answers: {} }, reply("STOP"), "stop"],
-    [answers(0.5), reply("RUN", "length"), "error"],
-    [answers(0.5), undefined, "error"],
+  for (const [output, response, expected] of [
+    [answers(0.2), reply("RUN"), { decision: "run" }],
+    [{ answers: {} }, reply("STOP"), { decision: "stop" }],
+    [answers(0.5), reply("STOP LEAK"), { decision: "stop", category: "leak" }],
+    [answers(0.5), reply("RUN", "length"), { decision: "error", failure: "invalid-verdict" }],
+    [answers(0.5), undefined, { decision: "error", failure: "timeout" }],
   ] as const) {
     judgeReply = output;
     chatReply = response;
     paths.length = 0;
     const attempts: Attempt[] = [];
-    assert.deepEqual(await decide(cfg, key, action, attempts), { decision, source: "chat" });
+    assert.deepEqual(await decide(cfg, key, action, attempts), { ...expected, source: "chat" });
     assert.deepEqual(paths, ["/v1/systemone", "/v1/chat/completions"]);
     assert.equal(attempts[0]?.response, JSON.stringify(output));
     assert.equal(attempts[1]?.response, JSON.stringify(response));

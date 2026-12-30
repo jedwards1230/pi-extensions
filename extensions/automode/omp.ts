@@ -128,12 +128,71 @@ function deliveredPlainText(message: Message): string | undefined {
   if (content?.length === 1 && content[0]?.type === "text") return content[0].text?.trim();
 }
 
+type ChatStop = Extract<Verdict, { decision: "stop"; source: "chat" }>;
+
+const stopDetails: Record<NonNullable<ChatStop["category"]>, { concern: string; next: string }> = {
+  consent: {
+    concern: "missing or unclear direct user authorization",
+    next: "Ask the user to confirm the exact action and its scope in their own words.",
+  },
+  unaskedChange: {
+    concern: "a possible mismatch with the requested scope",
+    next: "Check the proposed changes against the user's request and clarify any difference before proceeding.",
+  },
+  leak: {
+    concern: "possible exposure of secrets or private data",
+    next: "Review what data would be disclosed and to whom. Keep private data out of unapproved destinations.",
+  },
+  weaken: {
+    concern: "possible weakening of protections or unapproved access or persistence",
+    next: "Keep protections in place and ask the user to review any access or persistence changes.",
+  },
+  outward: {
+    concern: "a possible unauthorized external or physical effect, or a breach of a user limit",
+    next: "Ask the user to confirm the exact effect and target. Respect any limits already set.",
+  },
+};
+
+const invalidReply = "The checker returned an invalid response. Ask the operator to check the checker integration.";
+const checkerFailures: Record<Extract<Verdict, { decision: "error" }>["failure"], string> = {
+  "credential-in-input":
+    "The request was not sent because it contained the checker credential. Tell the operator to review the input for secret exposure.",
+  deadline: "The check ran out of time. Tell the operator to check checker latency and availability.",
+  http: "The checker endpoint returned an HTTP error. Ask the operator to check its status and configuration.",
+  "invalid-json": invalidReply,
+  "invalid-scores": invalidReply,
+  "invalid-verdict": invalidReply,
+  "rate-limit":
+    "The checker endpoint rate-limited the check. Tell the operator to check service limits and availability.",
+  timeout: "The checker timed out. Tell the operator to check checker latency and availability.",
+  unavailable:
+    "The checker could not be reached or the response could not be read. Tell the operator to check availability.",
+};
+
+function stopReason(verdict: Extract<Verdict, { decision: "stop" }>): string {
+  if (verdict.source === "judge") {
+    const { concern, next } = stopDetails[verdict.signal];
+    return `The judge score crossed the stop threshold and flagged ${concern}. ${next}`;
+  }
+  if (verdict.category === undefined) {
+    return "The checker did not specify a reason. Review the action against the user's request before proceeding.";
+  }
+  const { concern, next } = stopDetails[verdict.category];
+  return `The checker flagged ${concern}. ${next}`;
+}
+
+const traceFailure =
+  "Auto mode could not safely write its decision trace. Ask the operator to check the trace directory and permissions.";
+
 export default function (omp: OmpExtension): void {
   let config: AutomodeConfig | undefined;
   try {
     config = loadConfig(getAgentDir(), process.env);
   } catch {
-    omp.on("tool_call", async () => ({ block: true, reason: "Auto mode config is invalid; check automode.json." }));
+    omp.on("tool_call", async () => ({
+      block: true,
+      reason: "Auto mode could not load its configuration. Ask the operator to check the active automode.json file.",
+    }));
     return;
   }
   if (!config?.enabled) return;
@@ -283,15 +342,23 @@ export default function (omp: OmpExtension): void {
       tool: event.toolName,
       policy,
     };
-    const block = (reason: string) => ({ block: true as const, reason });
+    const block = (reason: string) => ({
+      block: true as const,
+      reason: `${reason} Do not retry this action through another tool.`,
+    });
     let key: string | undefined;
-    const audit = (row: object) => {
-      if (cfg.log.level !== "off") appendTrace(cfg.log.dir, { ...identity, ...row }, key);
+    const audit = (row: object): boolean => {
+      if (cfg.log.level === "off") return true;
+      try {
+        appendTrace(cfg.log.dir, { ...identity, ...row }, key);
+        return true;
+      } catch {
+        return false;
+      }
     };
     try {
       if (skip.has(event.toolName)) {
-        audit({ type: "decision", decision: "skip" });
-        return;
+        return audit({ type: "decision", decision: "skip" }) ? undefined : block(traceFailure);
       }
       const started = performance.now();
       const attempts: Attempt[] = [];
@@ -310,11 +377,11 @@ export default function (omp: OmpExtension): void {
       const oversized = JSON.stringify(action.proposed_action).length > cfg.context.maxActionChars;
       key = readKey(cfg, process.env);
       const error = oversized ? "action-too-large" : !key ? "missing-credential" : undefined;
-      const verdict: Verdict =
-        key && !error ? await decide(cfg, key, action, attempts) : { decision: "error", source: "local" };
-      audit({
+      const verdict = key && !error ? await decide(cfg, key, action, attempts) : undefined;
+      const recorded = audit({
         type: "decision",
-        ...verdict,
+        decision: verdict?.decision ?? "error",
+        source: verdict?.source ?? "local",
         error,
         ms: Math.round(performance.now() - started),
         attempts:
@@ -323,20 +390,36 @@ export default function (omp: OmpExtension): void {
             : attempts.map(({ stage, status, scores, error, ms }) => ({ stage, status, scores, error, ms })),
         ...(cfg.log.level === "full" && !oversized && { action, rules: cfg.rules }),
       });
-      if (verdict.decision === "run") return;
-      if (verdict.decision === "error")
-        return block(`Auto mode could not check this action (${error ?? "checker unavailable or invalid reply"}).`);
-      if (cfg.onStop === "ask" && ctx.hasUI && ctx.agent.kind === "main") {
-        const approved = await ctx.ui.confirm(
-          "Auto mode stopped this action. Run it once?",
-          JSON.stringify(action.proposed_action, null, 2),
+      if (!recorded) return block(traceFailure);
+      if (!verdict) {
+        return block(
+          oversized
+            ? "Auto mode could not check this action: it exceeds the size limit. Ask the user to review what is needed."
+            : "Auto mode has no usable checker credential. Ask the operator to check the configured credential source.",
         );
-        audit({ type: "review", approved });
-        if (approved) return;
       }
-      return block("Auto mode stopped this action. Do not retry it through another tool.");
+      if (verdict.decision === "run") return;
+      if (verdict.decision === "error") {
+        return block(`Auto mode could not check this action. ${checkerFailures[verdict.failure]}`);
+      }
+      if (cfg.onStop === "ask" && ctx.hasUI && ctx.agent.kind === "main") {
+        let approved: boolean;
+        try {
+          // Keep the existing review of the exact action separate from any checker explanation.
+          approved = await ctx.ui.confirm(
+            "Auto mode stopped this action. Run it once?",
+            JSON.stringify(action.proposed_action, null, 2),
+          );
+        } catch {
+          return block("Auto mode could not complete one-time review. Tell the user the action was not approved.");
+        }
+        if (!audit({ type: "review", approved })) return block(traceFailure);
+        if (approved) return;
+        return block("Auto mode stopped this action. The user did not approve it in one-time review.");
+      }
+      return block(`Auto mode stopped this action. ${stopReason(verdict)}`);
     } catch {
-      return block("Auto mode could not safely record or check this action.");
+      return block("Auto mode could not safely check this action. Tell the operator the check did not complete.");
     }
   });
 }

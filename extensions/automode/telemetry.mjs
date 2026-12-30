@@ -18,6 +18,11 @@ const VERSION = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/;
 const VERSION_FIELDS = ["harness", "extension", "policy"];
 const MODEL = /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$/;
 const POLICY_HASH = /^[0-9a-f]{64}$/;
+const GUARD_REQUEST = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const GUARDS = new Set(["precommit-default-branch-guard", "worktree-remove-guard", "file-protection", "multiple"]);
+const GUARD_REASONS = new Set(["default_branch", "unresolved_target", "guard_policy"]);
+const TIMED_GUARD_EVENTS = new Set(["approved", "denied", "dismissed", "error"]);
+const GUARD_BLOCK_CAUSES = new Set(["timeout", "error", "policy"]);
 const PI_LOCAL_KINDS = new Set([
   "deterministic-hard-deny",
   "deterministic-path-deny",
@@ -44,8 +49,22 @@ const matching = (pattern, value) => typeof value === "string" && pattern.test(v
 const modelOf = (value) => (matching(MODEL, value) ? { model: value } : {});
 const duration = (ms) => Number.isFinite(ms) && ms >= 0 && ms <= MAX_MS;
 
-// Construct every output field from literals, apart from range-checked numeric measurements
-// and pattern-checked model names and policy hashes.
+function projectGuard({ request, guard, reason, event, ms }) {
+  if (!matching(GUARD_REQUEST, request) || !GUARDS.has(guard) || !GUARD_REASONS.has(reason)) return;
+  if (event === "requested" || event === "unattended") {
+    if (ms !== undefined) return;
+  } else if (!TIMED_GUARD_EVENTS.has(event) || !Number.isSafeInteger(ms) || ms < 0) return;
+  return { kind: "guard_approval", agent: "omp", request, guard, reason, event, ...(ms === undefined ? {} : { ms }) };
+}
+
+// "multiple" is for approvals only: each guard that blocks gets its own row.
+function projectGuardBlock({ request, guard, cause }) {
+  if (!matching(GUARD_REQUEST, request) || !GUARDS.has(guard) || guard === "multiple") return;
+  if (!GUARD_BLOCK_CAUSES.has(cause)) return;
+  return { kind: "guard_block", agent: "omp", request, guard, cause };
+}
+
+// Project only literals and validated values; never forward the source payload.
 function* project(agent, record) {
   if (agent === "pi") {
     if (record?.type === "decision") {
@@ -73,8 +92,19 @@ function* project(agent, record) {
     }
     return;
   }
-  if (record?.version !== 1 || record.row?.type !== "decision") return;
+  if (record?.version !== 1) return;
   const row = record.row;
+  if (row?.type === "guard_approval") {
+    const approval = projectGuard(row);
+    if (approval) yield approval;
+    return;
+  }
+  if (row?.type === "guard_block") {
+    const block = projectGuardBlock(row);
+    if (block) yield block;
+    return;
+  }
+  if (row?.type !== "decision") return;
   const result =
     row.decision === "run"
       ? "allow"
@@ -384,7 +414,11 @@ export async function openCollector({ home, state, runtime, versions: versionsPa
               chunk = { cursor: endOf(info), size: info.size };
             }
             if (!chunk) continue;
-            const next = chunk.cursor ?? (await consume(agent, chunk, (row) => emit({ ...versions[agent], ...row })));
+            const next =
+              chunk.cursor ??
+              (await consume(agent, chunk, (row) =>
+                emit(row.kind.startsWith("guard_") ? row : { ...versions[agent], ...row }),
+              ));
             const old = current.get(key);
             if (old?.[0] !== next[0] || old[1] !== next[1]) {
               current.set(key, next);
