@@ -22,6 +22,7 @@ describe("config", () => {
     assert.equal(cfg.judge.runBelow, 0.2);
     assert.equal(cfg.judge.stopFrom, 0.8);
     assert.equal(cfg.onStop, "block");
+    assert.equal(cfg.context.assistantProposalChars, 2_000);
     assert.deepEqual(cfg.skipTools, [...DEFAULTS.skipTools]);
     assert.deepEqual(cfg.rules, DEFAULT_RULES);
     assert.deepEqual(cfg.log, { level: "decisions", dir: "/agent/automode-log" });
@@ -64,6 +65,7 @@ describe("config", () => {
     ["credentials in the URL", { ...minimal, baseUrl: "https://a:b@llm.example.com" }],
     ["an unknown setting", { ...minimal, onstop: "ask" }],
     ["an unknown nested setting", { ...minimal, judge: { threshold: 0.5 } }],
+    ["an oversized proposal budget", { ...minimal, context: { assistantProposalChars: 8_001 } }],
     ["thresholds that cross", { ...minimal, judge: { runBelow: 0.9, stopFrom: 0.5 } }],
     ["a check longer than omp allows", { ...minimal, totalTimeoutMs: 30_000 }],
     ["an MCP tool on the skip list", { ...minimal, skipTools: ["mcp__home_unlock"] }],

@@ -37,6 +37,8 @@ export interface AutomodeConfig {
   context: {
     userMessages: number;
     userMessageChars: number;
+    /** Maximum visible assistant text paired with a direct reply; zero disables excerpts. */
+    assistantProposalChars: number;
     toolCalls: number;
     toolCallChars: number;
     /** A larger action is stopped, not clipped. */
@@ -62,6 +64,7 @@ export const DEFAULTS = {
   context: {
     userMessages: 6,
     userMessageChars: 8_000,
+    assistantProposalChars: 2_000,
     toolCalls: 8,
     toolCallChars: 1_000,
     maxActionChars: 60_000,
@@ -214,6 +217,13 @@ export function parseConfig(value: unknown, agentDir: string): AutomodeConfig {
     context: {
       userMessages: int(context.userMessages, "context.userMessages", d.userMessages, 1, 100),
       userMessageChars: int(context.userMessageChars, "context.userMessageChars", d.userMessageChars, 100, 200_000),
+      assistantProposalChars: int(
+        context.assistantProposalChars,
+        "context.assistantProposalChars",
+        d.assistantProposalChars,
+        0,
+        8_000,
+      ),
       toolCalls: int(context.toolCalls, "context.toolCalls", d.toolCalls, 0, 100),
       toolCallChars: int(context.toolCallChars, "context.toolCallChars", d.toolCallChars, 50, 200_000),
       maxActionChars: int(context.maxActionChars, "context.maxActionChars", d.maxActionChars, 100, 1_000_000),
