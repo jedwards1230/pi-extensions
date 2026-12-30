@@ -38,7 +38,8 @@ destination or other material change needs its own user authorization; ambiguous
 clipped proposals do not count as approval. Thinking, tool inputs and results, attachments, and
 old transcript history do not supply excerpts. Streaming or unfinished replies, an intervening
 message, queue ambiguity, or a session or branch change can also leave the checker without an
-excerpt. Subagents do not receive the parent's excerpt.
+excerpt. A message typed while a run is active leaves the excerpt in place until that message is
+delivered. Subagents do not receive the parent's excerpt.
 
 Before rollout, verify the configured key permits both models. A rejected Jev request falls back
 to chat; repeated Jev errors in the trace mean the session is not using the intended cascade.

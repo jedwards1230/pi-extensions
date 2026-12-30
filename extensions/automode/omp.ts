@@ -213,7 +213,9 @@ export default function (omp: OmpExtension): void {
     if (ctx.agent.kind !== "main") return;
     const state = session(ctx);
     const proposal = state.proposal;
-    state.proposal = state.pendingReply = state.pairedProposal = state.submitted = undefined;
+    state.submitted = undefined;
+    // A note typed during a run changes nothing until it is delivered; message_end drops the pairing then.
+    if (ctx.isIdle()) state.proposal = state.pendingReply = state.pairedProposal = undefined;
     if (event.source !== "interactive" && event.source !== "rpc") return;
     const text = event.text.trim();
     if (!text || text.startsWith("/") || text.length > cfg.context.userMessageChars) return;
@@ -315,7 +317,8 @@ export default function (omp: OmpExtension): void {
       if (agentId !== undefined && state === entry?.state) {
         agents.delete(agentId);
         sessions.delete(sessionId);
-      } else if (sessionId === id) {
+      } else if (sessionId === id && ctx.agent.kind === "main") {
+        // An advisor's events carry its parent's session id. They must not clear the parent's history.
         sessions.delete(sessionId);
       }
     }

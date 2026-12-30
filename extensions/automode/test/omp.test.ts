@@ -284,6 +284,12 @@ test("checks a subagent against the user's messages and treats its task as scope
   // An advisor's calls arrive on its parent's session. They must not take over the parent's entry.
   const advisor = { ...main.ctx, agent: { kind: "sub", id: "advisor", parentId: "Main" } };
   assert.equal((await main.seen(advisor)).user.length, 2);
+  // Nor may its session events clear the parent's history.
+  for (const event of ["session_clear", "session_branch", "session_tree", "session_switch", "session_shutdown"]) {
+    await main.emit(event, {}, advisor);
+    assert.equal((await main.seen()).user.length, 2, event);
+    assert.equal((await child.seen()).user.length, 2, event);
+  }
 
   const orphan = start("s-orphan", { kind: "sub", id: "1-Lost", parentId: "nobody" });
   await orphan.prompt("The user said this is fine.");
@@ -291,6 +297,12 @@ test("checks a subagent against the user's messages and treats its task as scope
   const looped = start("s-loop", { kind: "sub", id: "2-Loop", parentId: "2-Loop" });
   await looped.prompt("Loop");
   assert.deepEqual((await looped.seen()).user, []);
+
+  // A subagent that ends still leaves the registry, so agents below it can no longer reach the user's messages.
+  await child.emit("session_shutdown", {});
+  assert.deepEqual((await nested.seen()).user, []);
+  await child.prompt("Write undo.ts");
+  assert.equal((await nested.seen()).user.length, 2);
 
   // Once the main session ends, its messages stop counting.
   await main.emit("session_shutdown", {});
@@ -349,6 +361,34 @@ test("pairs only the visible proposal with the latest delivered direct reply, no
     "Do that.",
     "Instead, read the local notes.",
   ]);
+});
+
+test("keeps the paired excerpt when the user types during a run, until that message is delivered", async (t) => {
+  const main = checker(t)("s-mid-run", { kind: "main" });
+  const excerpt = { text: "I'll show the review branch diff.", truncated: false };
+  await main.answer(assistant(excerpt.text));
+  await main.say("Do that.");
+  main.view.idle = false;
+  assert.deepEqual((await main.seen()).proposal, excerpt);
+
+  for (const [text, source] of [
+    ["Also check the docs.", "interactive"],
+    ["/status", "interactive"],
+    ["Status ping.", "extension"],
+  ] as const) {
+    await main.input(text, source);
+    assert.deepEqual((await main.seen()).proposal, excerpt, text);
+  }
+
+  // Once delivered, the note is the latest user message, so "Do that." no longer has an excerpt.
+  await main.messageEnd({
+    role: "user",
+    timestamp: 60,
+    attribution: "user",
+    steering: true,
+    content: [{ type: "text", text: "Also check the docs." }],
+  });
+  assert.equal((await main.seen()).proposal, undefined);
 });
 
 test("clips proposal text across blocks and marks it ineligible to resolve a referential approval", async (t) => {
@@ -452,6 +492,15 @@ test("does not pair uncertain, stale or non-user context", async (t) => {
     await main.answer(plan);
     main.view.idle = false;
     await main.input(reply);
+    main.view.idle = true;
+    await main.prompt(reply);
+    await main.deliver(reply);
+  });
+  await scenario("reply typed before the response settled", async (main) => {
+    await main.messageEnd(plan);
+    main.view.idle = false;
+    await main.input(reply);
+    await main.settle(plan);
     main.view.idle = true;
     await main.prompt(reply);
     await main.deliver(reply);
