@@ -116,7 +116,8 @@ export function typedAnswers(input: unknown, content: unknown): string[] {
   const source = html.replace(PUNCTUATION, " ");
   const visible = source.replace(TAG, "");
   if (!json || visible.includes("<") || source.includes("&") || ACTIVE.test(source)) return [];
-  const written = [wordsOnly(source), wordsOnly(visible)];
+  // omp submits "on" for a checked box or radio that has no value attribute.
+  const written = [wordsOnly(source), wordsOnly(visible), "on"];
   let data: Record<string, unknown>;
   try {
     data = JSON.parse(json);

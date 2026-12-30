@@ -346,6 +346,7 @@ test("counts only form answers the agent did not write", () => {
     [],
   );
   assert.deepEqual(typed(radio, { q: "👍" }), []);
+  assert.deepEqual(typed('<input type="checkbox" name="q"> Push it', { q: "on" }), []);
 
   // Each of these submits "I approve" or "I approve & push" without the user typing it.
   for (const html of [
