@@ -42,7 +42,7 @@ interface Events {
   message_end: { message: Message };
   agent_end: { messages: readonly Message[]; willContinue?: boolean };
   tool_call: Call;
-  tool_result: Call & { isError: boolean };
+  tool_result: Call & { isError: boolean; content?: unknown };
   session_switch: unknown;
   session_clear: unknown;
   session_branch: unknown;
@@ -94,6 +94,45 @@ interface OmpExtension {
 
 const clip = (text: string, limit: number) =>
   text.length > limit ? `${text.slice(0, limit)}\n[clipped: ${text.length - limit} more characters]` : text;
+
+// A tag whose quotes can't be misread. Anything else that opens with "<" is left behind, and the form is refused.
+const TAG = /<\/?[a-z][a-z0-9-]*(?:\s+[^\s"'=<>/]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*\s*\/?>/gi;
+// omp drops scripts, but a client that shows the form as a live page could let one fill in an answer.
+const ACTIVE = /<script|\bon[a-z]+\s*=|javascript:|\\/i;
+const PUNCTUATION = /&(?:amp|lt|gt|quot|apos|#39|nbsp|ndash|mdash|hellip|middot|bull|times|larr|rarr|[lr][sd]quo);/g;
+const wordsOnly = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+
+/**
+ * What the user typed into an `ask` form. The agent writes the form, including every option, default and
+ * hidden value, and omp doesn't mark which answers were typed. So only an answer whose words appear nowhere
+ * in the form counts, and a form that can't be read with certainty yields nothing.
+ */
+export function typedAnswers(input: unknown, content: unknown): string[] {
+  const html = (input as { html?: unknown } | undefined)?.html;
+  const text = Array.isArray(content) && content[0]?.type === "text" ? content[0].text : undefined;
+  if (typeof html !== "string" || typeof text !== "string") return [];
+  // JSON.stringify(data, null, 2): the first line that is only "}" closes it. Option notes may follow.
+  const json = /^User answers:\n(\{\n[\s\S]*?\n\})(?:\n|$)/.exec(text)?.[1];
+  const source = html.replace(PUNCTUATION, " ");
+  const visible = source.replace(TAG, "");
+  if (!json || visible.includes("<") || source.includes("&") || ACTIVE.test(source)) return [];
+  // omp submits "on" for a checked box or radio that has no value attribute.
+  const written = [wordsOnly(source), wordsOnly(visible), "on"];
+  let data: Record<string, unknown>;
+  try {
+    data = JSON.parse(json);
+  } catch {
+    return [];
+  }
+  return Object.values(data)
+    .flat()
+    .filter((answer): answer is string => typeof answer === "string")
+    .map((answer) => answer.trim())
+    .filter((answer) => {
+      const words = wordsOnly(answer);
+      return words !== "" && !written.some((form) => form.includes(words));
+    });
+}
 
 function proposalExcerpt(message: Message, limit: number): Excerpt | undefined {
   if (message.role !== "assistant" || message.stopReason !== "stop" || !Array.isArray(message.content)) return;
@@ -209,6 +248,11 @@ export default function (omp: OmpExtension): void {
     return fresh;
   };
 
+  const addMessage = (state: SessionState, text: string) => {
+    state.messages.push(text);
+    if (state.messages.length > cfg.context.userMessages) state.messages.shift();
+  };
+
   omp.on("input", (event, ctx) => {
     if (ctx.agent.kind !== "main") return;
     const state = session(ctx);
@@ -249,8 +293,7 @@ export default function (omp: OmpExtension): void {
       state.messages.length = 0;
       return;
     }
-    state.messages.push(submitted.text);
-    if (state.messages.length > cfg.context.userMessages) state.messages.shift();
+    addMessage(state, submitted.text);
     if (
       submitted.proposal &&
       !event.images?.length &&
@@ -328,13 +371,22 @@ export default function (omp: OmpExtension): void {
   omp.on("session_tree", clearSession);
   omp.on("session_switch", clearSession);
   omp.on("session_shutdown", clearSession);
-  if (cfg.context.toolCalls > 0) {
-    omp.on("tool_result", (event, ctx) => {
-      const state = session(ctx);
+  omp.on("tool_result", (event, ctx) => {
+    const state = session(ctx);
+    // A call with a parent came from a script, which can define its own "ask".
+    if (event.toolName === "ask" && !event.isError && !event.parentToolCallId && ctx.agent.kind === "main") {
+      for (const answer of typedAnswers(event.input, event.content)) {
+        if (answer.length > cfg.context.userMessageChars) continue;
+        addMessage(state, answer);
+        // The paired proposal belongs to the message before this answer.
+        state.pairedProposal = undefined;
+      }
+    }
+    if (cfg.context.toolCalls > 0) {
       state.previous.push({ tool: event.toolName.slice(0, cfg.context.toolCallChars), isError: event.isError });
       if (state.previous.length > cfg.context.toolCalls) state.previous.shift();
-    });
-  }
+    }
+  });
 
   omp.on("tool_call", async (event, ctx) => {
     const identity = {

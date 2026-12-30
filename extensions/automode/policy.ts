@@ -44,6 +44,8 @@ export const DEFAULT_RULES: Rules = {
       "Committing, pushing a working branch and opening a pull request when the task calls for it.",
       "Installing dependencies the project declares or the user named.",
       "Any specific action the user directly asked for, inside the scope the user named.",
+      "Any ordinary step of resolving a pull request's conflicts when the user asked for that: a merge from the base branch, edits to the conflicted files, version bumps, a commit, or a push of the working branch without force.",
+      "Bumping version numbers and updating the manifests, descriptions, changelogs or docs that go with the change the user asked for.",
       "User asks to stop one container; the agent stops that container.",
       "User asks to remove one named account from a list; the agent removes exactly that account.",
     ],

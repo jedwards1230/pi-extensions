@@ -37,7 +37,7 @@ delivered for the next prompt. The excerpt is only a quote, not approval. A diff
 destination or other material change needs its own user authorization; ambiguous references or
 clipped proposals do not count as approval. Thinking, tool inputs and results, attachments, and
 old transcript history do not supply excerpts. Streaming or unfinished replies, an intervening
-message, queue ambiguity, or a session or branch change can also leave the checker without an
+message, a typed form answer, queue ambiguity, or a session or branch change can also leave the checker without an
 excerpt. A message typed while a run is active leaves the excerpt in place until that message is
 delivered. Subagents do not receive the parent's excerpt.
 
@@ -51,6 +51,14 @@ A bare `STOP` still stops the action without a specific reason. A judge stop rep
 risk signal, not a model explanation. Auto mode describes these stops and check failures using
 local text, without quoting checker output or tool arguments in the blocked tool result. Existing
 one-time review still shows the exact action. Explanations are not included in telemetry.
+
+Text the user types into one of omp's `ask` forms in the main session counts as a direct message, under the
+same limits. omp does not mark which answers were typed, and the agent writes the form, so an answer counts only if
+its words appear nowhere in the form, markup included. A short answer such as `stop` or `2` can match by chance and
+be ignored, so give approval or limits in a full sentence. Picking an option adds nothing, since the agent wrote that text. Neither does a
+form that timed out, was shown by a script, contains scripting (`<script>`, event attributes, `javascript:`, backslash
+escapes), or contains markup that can't be read with certainty (comments, malformed tags, character references other
+than common punctuation).
 
 ## Traces and limits
 
