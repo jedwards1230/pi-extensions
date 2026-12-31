@@ -3,7 +3,7 @@ import { appendTrace, releaseCommit } from "./audit.ts";
 import { type AutomodeConfig, configReader, readKey } from "./config.ts";
 import { type ActionState, type Attempt, decide, PROMPTS, type Verdict } from "./decision.ts";
 import { hashOf } from "./policy.ts";
-import { reviewDetails } from "./review.ts";
+import { APPROVE, DENY, nativeApproval, reviewDetails } from "./review.ts";
 import { isWorktreeEdit } from "./worktree.ts";
 
 // Subsets of omp v19.8.6's extension context, session entries and message types (not upstream Pi's).
@@ -37,7 +37,11 @@ interface Context {
   isIdle(): boolean;
   hasPendingMessages(): boolean;
   hasUI: boolean;
-  ui: { confirm(title: string, message: string): Promise<boolean> };
+  ui: {
+    confirm(title: string, message: string): Promise<boolean>;
+    select(title: string, options: string[]): Promise<string | undefined>;
+    notify(message: string, type: "info" | "warning" | "error"): void;
+  };
 }
 
 interface Call {
@@ -592,13 +596,19 @@ export default function (omp: OmpExtension): void {
         const reason = category
           ? `The checker flagged ${stopDetails[category].concern}.`
           : "The checker did not specify a reason.";
-        const details = reviewDetails(action.proposed_action, reason);
+        const native = nativeApproval(action.proposed_action, reason);
         const review = { type: "review", reason: category ?? "unspecified" };
         if (!audit({ ...review, event: "requested" })) return block(traceFailure);
         const prompted = performance.now();
         let approved: boolean;
         try {
-          approved = await ctx.ui.confirm("Auto mode stopped this action. Run it once?", details);
+          if (native) {
+            ctx.ui.notify(native.note, "warning");
+            approved = (await ctx.ui.select(native.title, [APPROVE, DENY])) === APPROVE;
+          } else {
+            const details = reviewDetails(action.proposed_action, reason);
+            approved = await ctx.ui.confirm("Auto mode stopped this action. Run it once?", details);
+          }
         } catch {
           if (!audit({ ...review, event: "error", ms: Math.round(performance.now() - prompted) })) {
             return block(traceFailure);
