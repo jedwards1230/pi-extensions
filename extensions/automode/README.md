@@ -79,7 +79,8 @@ aren't caught here. The normal check still applies to:
 - any edit whose path or text mentions auto mode;
 - symlinks, hard links, URLs, unusual path characters, and edit formats other than `@@:open`.
 
-One such file sends the whole call to the check. The trace records `rule: "worktree-edit"`. This isn't a setting.
+One such file sends the whole call to the check. If omp reports edit targets separately from the patch, they must match
+the patch too. The trace records `rule: "worktree-edit"`. This isn't a setting.
 
 A chat stop distinguishes missing or unclear consent, a scope mismatch, data disclosure,
 weakened protections, and an external or physical effect (including exceeding a user limit).

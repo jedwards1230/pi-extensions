@@ -49,6 +49,22 @@ test("recognizes ordinary edits in a worktree on a working branch", (t) => {
   assert(isWorktreeEdit("write", write("a.ts"), tree));
 });
 
+test("keeps the worktree rule with omp 19.9.1 edit metadata only when the targets agree", (t) => {
+  const { tree } = repository(t);
+  writeFileSync(join(tree, "b.ts"), "one\n");
+  writeFileSync(join(tree, ".env"), "one\n");
+  const check = (input: unknown) => isWorktreeEdit("edit", input, tree);
+  assert(check({ ...edit("a.ts"), path: "a.ts", paths: ["a.ts"] }));
+  assert(check({ ...edit("a.ts", "b.ts", "a.ts"), paths: ["a.ts", "b.ts"] }));
+  assert(!check({ ...edit("a.ts", "b.ts"), paths: ["a.ts"] }));
+  assert(!check({ ...edit("a.ts"), path: "b.ts", paths: ["a.ts"] }));
+  assert(!check({ ...edit("a.ts"), paths: ["a.ts", "b.ts"] }));
+  assert(!check({ ...edit("a.ts"), paths: "a.ts" }));
+  assert(!check({ ...edit("a.ts"), paths: ["a.ts"], mode: "other" }));
+  assert(!check({ ...edit("a.ts", ".env"), paths: ["a.ts", ".env"] }));
+  assert(!check({ ...edit("a.ts", ".env"), path: "a.ts", paths: ["a.ts"] }));
+});
+
 test("leaves every other edit to the check", (t) => {
   const { dir, main, tree, git } = repository(t);
   const no = (tool: string, input: unknown, cwd = tree) =>
@@ -160,7 +176,7 @@ test("runs a recognized edit without a model request, and traces it", async (t) 
   assert(typeof handler === "function");
   const call = (cwd: string) =>
     handler(
-      { toolName: "edit", toolCallId: "e", input: edit("a.ts") },
+      { toolName: "edit", toolCallId: "e", input: { ...edit("a.ts"), path: "a.ts", paths: ["a.ts"] } },
       { cwd, hasUI: false, agent: { kind: "main" }, sessionManager: { getSessionId: () => "s" } },
     );
   assert.equal(await call(tree), undefined);
