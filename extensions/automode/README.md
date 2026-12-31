@@ -90,6 +90,11 @@ One-time review shows the reason first, then the shell command or the structured
 It still includes the complete action, including any additional arguments. Explanations
 are not included in telemetry.
 
+For `bash` and `write` calls, the review uses the format of omp's own tool approval prompt, so RPC clients
+that recognize it, such as Paseo, show Approve and Deny buttons. Those clients leave out the reason and any
+additional arguments, so a notification just before the prompt lists them. Other tools, and calls that format
+can't show in full, get a Yes or No question.
+
 Text the user types into one of omp's `ask` forms in the main session counts as a direct message, under the
 same limits. omp does not mark which answers were typed, and the agent writes the form, so an answer counts only if
 its words appear nowhere in the form, markup included. A short answer such as `stop` or `2` can match by chance and

@@ -5,6 +5,19 @@ import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import automode, { typedAnswers } from "../omp.ts";
 
+/** A UI that answers omp's approval prompt, and has no plain question to fall back to. */
+function approval(answer: (title: string, note: string) => Promise<boolean>) {
+  const notes: string[] = [];
+  return {
+    notify: (message: string) => void notes.push(message),
+    select: async (title: string, options: string[]) => {
+      assert.deepEqual(options, ["Approve", "Deny"]);
+      assert.equal(notes.length, 1);
+      return (await answer(title, notes.pop() ?? "")) ? "Approve" : "Deny";
+    },
+  };
+}
+
 test("blocks unchecked changes and offers one-time review only to the interactive main session", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "omp-automode-hook-"));
   const configPath = join(dir, "config.json");
@@ -46,12 +59,10 @@ test("blocks unchecked changes and offers one-time review only to the interactiv
     hasUI: false,
     agent: { kind: "main" },
     sessionManager: { getSessionId: () => "scratch" },
-    ui: {
-      confirm: async () => {
-        confirmations++;
-        return approves;
-      },
-    },
+    ui: approval(async () => {
+      confirmations++;
+      return approves;
+    }),
   };
   const chat = (content: string, finish_reason = "stop", extra: object = {}) =>
     Response.json({ choices: [{ finish_reason, message: { content, ...extra } }] });
@@ -169,16 +180,16 @@ test("blocks unchecked changes and offers one-time review only to the interactiv
     writeFileSync(configPath, JSON.stringify({ ...config, onStop: "ask" }));
     const reviewed = await reload(change, {
       ...interactive,
-      ui: {
-        confirm: async (_title: string, body: string) => {
-          assert.match(body, /Tool: `write`/);
-          assert.match(body, /Why it stopped: The checker flagged missing or unclear direct user authorization/);
-          assert.match(body, /path: "private-note\.txt"\ncontent: "hi"/);
-          writeFileSync(configPath, JSON.stringify(blocking));
-          blocked(await reload(change, interactive), /missing or unclear direct user authorization/);
-          return true;
-        },
-      },
+      ui: approval(async (title) => {
+        const reason = "The checker flagged missing or unclear direct user authorization.";
+        assert.equal(
+          title,
+          `Allow tool: write\nReason: Auto mode stopped this action. ${reason}\nPath: private-note.txt\nContent:\nhi`,
+        );
+        writeFileSync(configPath, JSON.stringify(blocking));
+        blocked(await reload(change, interactive), /missing or unclear direct user authorization/);
+        return true;
+      }),
     });
     assert.equal(reviewed, undefined);
 
@@ -207,7 +218,7 @@ test("blocks unchecked changes and offers one-time review only to the interactiv
         .trimEnd()
         .split("\n")
         .map((line) => JSON.parse(line).row);
-    const attempt = (confirm: () => Promise<boolean>) => review(change, { ...interactive, ui: { confirm } });
+    const attempt = (confirm: () => Promise<boolean>) => review(change, { ...interactive, ui: approval(confirm) });
     const unexpected = async () => assert.fail("this call must not open a review");
 
     respond = () => chat("RUN");
@@ -271,19 +282,59 @@ test("blocks unchecked changes and offers one-time review only to the interactiv
       { toolName: "bash", toolCallId: "shell", input: { cwd: "/example", command: `${command}\u001b`, timeout: 30 } },
       {
         ...interactive,
-        ui: {
-          confirm: async (_title: string, body: string) => {
-            assert.match(body, /Why it stopped: The checker flagged a possible mismatch with the requested scope/);
-            assert(body.includes("Nonprinting characters are shown as `\\u{…}`."));
-            assert(body.includes(["````", `${command}\\u{1b}`, "````"].join("\n")));
-            assert(body.includes('Other arguments:\n\n```\ncwd: "/example"\ntimeout: 30\n```'));
-            assert(!body.includes(hostile));
-            return false;
-          },
-        },
+        ui: approval(async (title, note) => {
+          const facts = [
+            "Reason: Auto mode stopped this action. The checker flagged a possible mismatch with the requested scope.",
+            'Other arguments: cwd: "/example", timeout: 30',
+            "Note: Nonprinting characters are shown as `\\u{…}`.",
+          ].join("\n");
+          assert.equal(note, facts);
+          assert.equal(title, `Allow tool: bash\n${facts}\nCommand: ${command}\\u{1b}`);
+          return false;
+        }),
       },
     );
     blocked(shell, /user did not approve/);
+
+    // The approval format can't show these in full, so they get the plain question.
+    for (const [toolName, input, shown] of [
+      ["bash", { command: "" }, "Command:"],
+      ["bash", { command: ["ls"] }, 'command: ["ls"]'],
+      ["write", { path: "a\nContent:", content: "x" }, 'path: "a\\nContent:"'],
+      ["write", { path: " a", content: "x" }, 'path: " a"'],
+      ["write", { path: "a" }, 'path: "a"'],
+      ["edit", { path: "a", content: "x" }, 'path: "a"'],
+    ] as const) {
+      let asked = "";
+      const confirm = async (_title: string, body: string) => {
+        asked = body;
+        return true;
+      };
+      assert.equal(
+        await review({ toolName, toolCallId: "plain", input }, { ...interactive, ui: { confirm } }),
+        undefined,
+      );
+      assert(asked.includes(shown), asked);
+      assert.match(asked, /Why it stopped: The checker flagged a possible mismatch/);
+    }
+
+    const dismissed = { notify: () => {}, select: async () => undefined };
+    blocked(await review(change, { ...interactive, ui: dismissed }), /user did not approve/);
+
+    // An argument can't pass for the action, which clients read from the first matching line on.
+    await review(
+      { toolName: "write", toolCallId: "extra", input: { Path: "decoy", path: "real", content: "x", "\nPath: y": 1 } },
+      {
+        ...interactive,
+        ui: approval(async (title) => {
+          assert.equal(
+            title.split("\n").find((line) => line.trim().startsWith("Path:")),
+            "Path: real",
+          );
+          return true;
+        }),
+      },
+    );
 
     const helper = await review(
       {
