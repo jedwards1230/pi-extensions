@@ -46,6 +46,16 @@ message, a typed form answer, queue ambiguity, or a session or branch change can
 excerpt. A message typed while a run is active leaves the excerpt in place until that message is
 delivered. Subagents do not receive the parent's excerpt.
 
+On resume in the same workspace, Auto Mode restores recent direct chat from the active
+session branch. A message is eligible only if the extension matched a human submission
+to what omp delivered while it was running. The local transcript stores a provenance
+marker with a digest, not a second copy of the text. History from before this feature
+has no marker. Neither form answers, one-time approvals, assistant proposals, nor image
+contents are restored. A reset, branch summary, form result, or unverified user-role
+message stops recovery of older context, so an unverified later boundary can't bring
+back earlier consent. Restored chat remains context for a fresh check, not a grant.
+As with the rest of Auto Mode, this assumes the local transcript has not been tampered with.
+
 Before rollout, verify the configured key permits both models. A rejected Jev request falls back
 to chat; repeated Jev errors in the trace mean the session is not using the intended cascade.
 Jev's [public model catalog](https://docs.typesafe.ai/models) documents the model ID and System One API.

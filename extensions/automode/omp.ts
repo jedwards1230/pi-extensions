@@ -14,6 +14,15 @@ interface Message {
   attribution?: "user" | "agent";
   synthetic?: boolean;
   steering?: boolean;
+  toolName?: string;
+}
+
+interface SessionEntry {
+  type: string;
+  id: string;
+  message?: Message;
+  customType?: string;
+  data?: unknown;
 }
 
 interface Context {
@@ -21,7 +30,8 @@ interface Context {
   agent: { kind: "main" | "sub"; id?: string; parentId?: string };
   sessionManager: {
     getSessionId(): string;
-    getLeafEntry(): { type: string; id: string; message?: Message } | undefined;
+    getLeafEntry(): SessionEntry | undefined;
+    getBranch(): readonly SessionEntry[];
   };
   isIdle(): boolean;
   hasPendingMessages(): boolean;
@@ -44,6 +54,7 @@ interface Events {
   agent_end: { messages: readonly Message[]; willContinue?: boolean };
   tool_call: Call;
   tool_result: Call & { isError: boolean; content?: unknown };
+  session_start: unknown;
   session_switch: unknown;
   session_clear: unknown;
   session_branch: unknown;
@@ -55,6 +66,7 @@ type Excerpt = NonNullable<ActionState["assistant_proposal_for_latest_user_reply
 
 interface SessionState {
   submitted?: { text: string; proposal?: { excerpt: Excerpt; leafId: string } };
+  pendingDirect?: string;
   /** A finalized message, not eligible for pairing until the run settles on this transcript leaf. */
   proposal?: { excerpt: Excerpt; timestamp: number; leafId?: string };
   /** Matched at before_agent_start, but only usable once the user message is actually delivered. */
@@ -87,6 +99,7 @@ function userMessages(agent: Context["agent"], own: SessionState): string[] {
 }
 
 interface OmpExtension {
+  appendEntry(customType: string, data: unknown): void;
   on<K extends keyof Events>(
     event: K,
     handler: (event: Events[K], ctx: Context) => undefined | Promise<{ block: true; reason: string } | undefined>,
@@ -166,6 +179,75 @@ function deliveredPlainText(message: Message): string | undefined {
   const content = message.content;
   if (typeof content === "string") return content.trim();
   if (content?.length === 1 && content[0]?.type === "text") return content[0].text?.trim();
+}
+
+const DIRECT_USER_ENTRY = "jedwards1230.automode.direct-user.v1";
+
+interface DirectUserEntry {
+  sessionId: string;
+  cwd: string;
+  timestamp: number;
+  digest: string;
+}
+
+/** Provenance comes from matching live ingress, not from the user role or attribution alone. */
+function directUserText(message: Message): string | undefined {
+  if (message.attribution !== "user") return undefined;
+  const plain = deliveredPlainText(message);
+  if (plain !== undefined) return plain;
+  if (message.role !== "user" || message.synthetic || message.steering || !Array.isArray(message.content)) {
+    return undefined;
+  }
+  // The human's exact text can accompany images. Never restore image or expanded file content.
+  let text: string | undefined;
+  for (const block of message.content) {
+    if (block.type === "image") continue;
+    if (block.type !== "text" || text !== undefined || typeof block.text !== "string") return undefined;
+    text = block.text.trim();
+  }
+  return text;
+}
+
+function restoreDirectMessages(ctx: Context, limits: AutomodeConfig["context"]): string[] {
+  const branch = ctx.sessionManager.getBranch();
+  const start = branch.findLastIndex((entry) => entry.type === "reset_boundary" || entry.type === "branch_summary");
+  const sessionId = ctx.sessionManager.getSessionId();
+  const verified = new Set<string>();
+  // omp may persist a message_end listener's marker before or after the message itself.
+  for (let index = start + 1; index < branch.length; index++) {
+    const entry = branch[index];
+    if (
+      entry?.type !== "custom" ||
+      entry.customType !== DIRECT_USER_ENTRY ||
+      !entry.data ||
+      typeof entry.data !== "object"
+    ) {
+      continue;
+    }
+    const data = entry.data as Partial<DirectUserEntry>;
+    if (
+      data.sessionId === sessionId &&
+      data.cwd === ctx.cwd &&
+      typeof data.timestamp === "number" &&
+      typeof data.digest === "string"
+    ) {
+      verified.add(`${data.timestamp}:${data.digest}`);
+    }
+  }
+  const restored: string[] = [];
+  for (let index = branch.length - 1; index > start && restored.length < limits.userMessages; index--) {
+    const entry = branch[index];
+    if (entry?.type !== "message" || !entry.message) continue;
+    const message = entry.message;
+    // A form may have supplied a new limit. Its result isn't verified chat and must not revive older consent.
+    if (message.role === "toolResult" && message.toolName === "ask") break;
+    if (message.role !== "user") continue;
+    const text = directUserText(message);
+    // Don't step past unknown user-role content that could have changed or revoked the scope.
+    if (!text || text.length > limits.userMessageChars || !verified.has(`${message.timestamp}:${hashOf(text)}`)) break;
+    restored.push(text);
+  }
+  return restored.reverse();
 }
 
 type ChatStop = Extract<Verdict, { decision: "stop"; source: "chat" }>;
@@ -266,6 +348,12 @@ export default function (omp: OmpExtension): void {
     if (state.messages.length > context.userMessages) state.messages.shift();
   };
 
+  omp.on("session_start", (_event, ctx) => {
+    if (ctx.agent.kind !== "main") return;
+    const state = session(ctx);
+    state.messages = restoreDirectMessages(ctx, context);
+  });
+
   omp.on("input", (event, ctx) => {
     if (ctx.agent.kind !== "main") return;
     const state = session(ctx);
@@ -302,11 +390,13 @@ export default function (omp: OmpExtension): void {
     // Queued or expanded text is not treated as authorization unless it matches ingress exactly.
     const submitted = state.submitted;
     state.proposal = state.pendingReply = state.pairedProposal = state.submitted = undefined;
+    state.pendingDirect = undefined;
     if (!submitted || event.prompt.trim() !== submitted.text) {
       state.messages.length = 0;
       return;
     }
     addMessage(state, submitted.text);
+    state.pendingDirect = submitted.text;
     if (
       submitted.proposal &&
       !event.images?.length &&
@@ -324,21 +414,6 @@ export default function (omp: OmpExtension): void {
       if (state.submitted) state.submitted.proposal = undefined;
       if (state.pendingReply?.started) state.pendingReply = undefined;
       else if (state.pendingReply) state.pendingReply.started = true;
-    });
-    omp.on("message_end", ({ message }, ctx) => {
-      if (ctx.agent.kind !== "main") return;
-      const state = session(ctx);
-      const excerpt = proposalExcerpt(message, proposalLimit);
-      state.proposal = excerpt ? { excerpt, timestamp: message.timestamp } : undefined;
-      if (message.role === "user") {
-        state.pairedProposal =
-          state.pendingReply?.started && deliveredPlainText(message) === state.messages.at(-1)
-            ? state.pendingReply.excerpt
-            : undefined;
-        state.pendingReply = undefined;
-      } else if (message.role === "assistant") {
-        state.pendingReply = undefined;
-      }
     });
     omp.on("agent_end", (event, ctx) => {
       if (ctx.agent.kind !== "main") return;
@@ -364,6 +439,32 @@ export default function (omp: OmpExtension): void {
       }
     });
   }
+  omp.on("message_end", ({ message }, ctx) => {
+    if (ctx.agent.kind !== "main") return;
+    const state = session(ctx);
+    const excerpt = proposalLimit > 0 ? proposalExcerpt(message, proposalLimit) : undefined;
+    state.proposal = excerpt ? { excerpt, timestamp: message.timestamp } : undefined;
+    if (message.role === "user") {
+      const direct = state.pendingDirect;
+      state.pendingDirect = undefined;
+      state.pairedProposal =
+        state.pendingReply?.started && deliveredPlainText(message) === state.messages.at(-1)
+          ? state.pendingReply.excerpt
+          : undefined;
+      state.pendingReply = undefined;
+      if (direct && directUserText(message) === direct) {
+        const marker: DirectUserEntry = {
+          sessionId: ctx.sessionManager.getSessionId(),
+          cwd: ctx.cwd,
+          timestamp: message.timestamp,
+          digest: hashOf(direct),
+        };
+        omp.appendEntry(DIRECT_USER_ENTRY, marker);
+      }
+    } else if (message.role === "assistant") {
+      state.pendingDirect = state.pendingReply = undefined;
+    }
+  });
   const clearSession = (_event: unknown, ctx: Context): undefined => {
     const id = ctx.sessionManager.getSessionId();
     const agentId = ctx.agent.id;
