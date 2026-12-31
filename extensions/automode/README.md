@@ -72,6 +72,7 @@ is neither the repository's default nor `main` or `master`: those edits stay out
 reviewed as a diff. This holds even if the user asked only for a look, and secrets written to such a file
 aren't caught here. The normal check still applies to:
 
+- a repository with no recorded default branch (`git remote set-head origin -a` records it);
 - the main checkout, a detached `HEAD`, a submodule or a nested repository, and anything outside a worktree;
 - any path with a part that starts with a dot (`.git`, `.github`, `.claude`, `.env`, `.zshrc`, …), a `hooks`
   directory, `node_modules`, Lefthook files and shell profiles;

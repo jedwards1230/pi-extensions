@@ -3,7 +3,7 @@
  * They are isolated from the main checkout and reviewable in a diff. Anything uncertain is not recognized,
  * so it gets the normal check.
  */
-import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 /** The strict subset of omp's path syntax accepted here: no URLs, selectors, quotes, `~` or control characters. */
@@ -66,7 +66,8 @@ function onWorkingBranch(root: string): boolean {
   const branch = after(read(join(gitDir, "HEAD")), "ref: refs/heads/");
   if (!branch || branch === ".invalid" || branch === "main" || branch === "master") return false;
   const remoteHead = join(resolve(gitDir, read(join(gitDir, "commondir"))), "refs/remotes/origin/HEAD");
-  return !existsSync(remoteHead) || read(remoteHead) !== `ref: refs/remotes/origin/${branch}`;
+  // Without a recorded default branch, this one could be it: the read throws, and the edit is checked.
+  return read(remoteHead) !== `ref: refs/remotes/origin/${branch}`;
 }
 
 function isOrdinaryFile(path: string, cwd: string, mayCreate: boolean): boolean {

@@ -78,6 +78,13 @@ test("leaves every other edit to the check", (t) => {
   writeFileSync(join(forged, ".git"), readFileSync(join(tree, ".git")));
   no("write", write("a.ts"), forged);
 
+  // The default branch is unknown.
+  git(main, "symbolic-ref", "--delete", "refs/remotes/origin/HEAD");
+  no("edit", edit("a.ts"));
+  no("edit", edit("a.ts"), join(dir, "default"));
+  git(main, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk");
+  assert(isWorktreeEdit("edit", edit("a.ts"), tree));
+
   // Protected paths.
   for (const path of [
     ".git",
