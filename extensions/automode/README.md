@@ -102,6 +102,13 @@ than common punctuation).
 
 Full JSONL traces contain each check's action, selected policy context, exact model requests and raw responses, model scores, latency, decision and any subsequent `ask` answer. Skips and locally rejected oversized actions have metadata only. The checker bearer key is not written to traces; other data entered in commands or prompts can still contain credentials or personal information. The local files are `0600` in a `0700` directory on Unix. An unsafe path or write failure blocks calls rather than silently losing the trace. Rotate and retain logs separately; do not feed the raw logs into a training pipeline. Treat model decisions as predictions, and keep human corrections separate as labels.
 
+Every record also names the version it came from. `policy` is a SHA-256 hash of the rules in use and the
+extension's built-in checker instructions, so it changes when either does. `extension` is the full commit
+the session loaded, which stays right if you install another release while the session runs. The extension
+reads it from its own path when it loads: install each release in a directory named after its full
+40-character commit hash, at any depth above `omp.ts`, and link to it. Without such a directory, records
+have no `extension`.
+
 Regardless of logging level, the configured checker endpoints receive the selected user context,
 tool name and input. A main-session check also includes the bounded assistant excerpt if paired
 with the latest direct user reply. A subagent check instead includes the task its parent gave it.
@@ -146,12 +153,15 @@ compared across upgrades. Your installer writes the file; the collector does not
 as a short hash. Every field is optional: 1–64 letters, digits, dots, underscores, plus signs or hyphens,
 starting with a letter or digit. If the file is missing, the output has no labels; a symlinked or invalid file is a fatal error. The file is read once, so
 restart the collector after an upgrade. Records are labeled with the versions the collector started
-with: an agent session that was already running during an upgrade is reported under the new version.
+with, so a session that was already running during an upgrade is reported under the new ones. omp's
+extension commit and policy hash are the exception: each trace record holds the ones its session used
+(see [Traces and limits](#traces-and-limits)), and those replace the installed values.
 
 Only lines prefixed `agent_auto_mode_v1 ` appear on stdout. The JSON that follows has `runtime`
 and one of the shapes below. With `--versions`, `decision`, `check`, and `review` lines also have that agent's
-`harness`, `extension` and `policy`. For omp, `policy` is instead the first 8 characters of the rules
-hash in the trace record, with or without `--versions`.
+`harness`, `extension` and `policy`. For omp, `extension` and `policy` are instead the first 7
+characters of the commit and the first 8 of the policy hash in the trace record, if it has them, with
+or without `--versions`.
 
 | `kind`      | Other fields                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

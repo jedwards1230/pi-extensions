@@ -447,7 +447,7 @@ test("keeps the offset of a file while it has a second hard link", async (t) => 
   assert.deepEqual(f.drain(), [decision("pi", "allow", "local")]);
 });
 
-test("stamps installed versions, omp's own policy hash and checker models", async (t) => {
+test("stamps installed versions, omp's own extension commit and policy hash, and checker models", async (t) => {
   const f = await fixture();
   t.after(() => rm(f.home, { recursive: true, force: true }));
   const versions = join(f.home, "versions.json");
@@ -485,11 +485,16 @@ test("stamps installed versions, omp's own policy hash and checker models", asyn
     f.ompLog,
     jsonl(
       omp({ decision: "run", source: "chat", policy: "12345678".repeat(8), attempts }),
-      omp({ decision: "skip", policy: "private text" }),
+      omp({ decision: "skip", policy: "private text", extension: "private text" }),
+      omp({ decision: "skip", extension: "abcdef0" }),
+      omp({ decision: "run", source: "judge", extension: "fedcba98".repeat(5), attempts: attempts.slice(0, 1) }),
+      { version: 1, row: { type: "review", reason: "leak", event: "requested", extension: "fedcba98".repeat(5) } },
     ),
   );
   await collector.poll();
   const policy = "12345678";
+  // A session that started before an upgrade keeps the extension version it loaded.
+  const loaded = { ...ompVersions, extension: "fedcba9" };
   assert.deepEqual(f.drain(), [
     { ...piCheck("ok", 7), ...piVersions, model: "proxy/vendor/model-1:beta" },
     { ...piCheck("ok", 7), ...piVersions },
@@ -498,6 +503,10 @@ test("stamps installed versions, omp's own policy hash and checker models", asyn
     { ...ompCheck("haiku", "ok", 2), ...ompVersions, policy },
     { ...decision("omp", "allow", "fallback"), ...ompVersions, policy },
     { ...decision("omp", "skip", "local"), ...ompVersions },
+    { ...decision("omp", "skip", "local"), ...ompVersions },
+    { ...ompCheck("jev", "ok", 1), ...loaded, model: "judge-1" },
+    { ...decision("omp", "allow", "jev"), ...loaded },
+    { runtime, kind: "review", agent: "omp", reason: "leak", event: "requested", ...loaded },
   ]);
 });
 

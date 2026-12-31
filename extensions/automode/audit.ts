@@ -1,8 +1,22 @@
 import { randomUUID } from "node:crypto";
-import { appendFileSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync } from "node:fs";
-import { join } from "node:path";
+import { appendFileSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, realpathSync } from "node:fs";
+import { dirname, join, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const filename = `${randomUUID()}.jsonl`;
+
+/**
+ * The commit a module was loaded from, if an installer put it in a directory named after the full hash.
+ * Read it at load time: the installed link can move to another release while a session keeps running this one.
+ */
+export function releaseCommit(moduleUrl: string): string | undefined {
+  try {
+    const folders = dirname(realpathSync(fileURLToPath(moduleUrl))).split(sep);
+    return folders.findLast((name) => /^[0-9a-f]{40}$/.test(name));
+  } catch {
+    return undefined;
+  }
+}
 
 /** Follow neither an existing trace symlink nor an untrusted trace directory. */
 export function appendTrace(dir: string, row: unknown, key?: string): void {

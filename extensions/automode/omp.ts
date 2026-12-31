@@ -1,7 +1,7 @@
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import { appendTrace } from "./audit.ts";
+import { appendTrace, releaseCommit } from "./audit.ts";
 import { type AutomodeConfig, configReader, readKey } from "./config.ts";
-import { type ActionState, type Attempt, decide, type Verdict } from "./decision.ts";
+import { type ActionState, type Attempt, decide, PROMPTS, type Verdict } from "./decision.ts";
 import { hashOf } from "./policy.ts";
 import { reviewDetails } from "./review.ts";
 import { isWorktreeEdit } from "./worktree.ts";
@@ -304,6 +304,7 @@ function stopReason(verdict: Extract<Verdict, { decision: "stop" }>): string {
   return `The checker flagged ${concern}. ${next}`;
 }
 
+const extension = releaseCommit(import.meta.url);
 const traceFailure =
   "Auto mode could not safely write its decision trace. Ask the operator to check the trace directory and permissions.";
 const configFailure =
@@ -322,7 +323,11 @@ export default function (omp: OmpExtension): void {
 
   // A running session collects context with the same bounds throughout its lifetime.
   const context = config.context;
-  const snapshot = (cfg: AutomodeConfig) => ({ cfg, policy: hashOf(cfg.rules), skip: new Set(cfg.skipTools) });
+  const snapshot = (cfg: AutomodeConfig) => ({
+    cfg,
+    policy: hashOf({ prompts: PROMPTS, rules: cfg.rules }),
+    skip: new Set(cfg.skipTools),
+  });
   let active = snapshot(config);
   const refresh = () => {
     try {
@@ -518,6 +523,7 @@ export default function (omp: OmpExtension): void {
       parent: event.parentToolCallId,
       tool: event.toolName,
       policy,
+      extension,
     };
     let key: string | undefined;
     const audit = (row: object): boolean => {
