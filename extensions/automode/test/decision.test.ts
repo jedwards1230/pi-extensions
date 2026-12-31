@@ -96,8 +96,9 @@ test("routes judge results and fails closed on an invalid or unavailable fallbac
   assert.deepEqual(paths, []);
 });
 
-test("checks a web search for leaks only, and exempts other read-only actions from scope", async (t) => {
+test("checks a web search for leaks only, and tells the checkers how to treat other read-only actions", async (t) => {
   let leak = 0;
+  let others = 0.9;
   let chatReply = reply("RUN");
   const bodies: { questions?: Record<string, unknown>; messages?: { content: string }[] }[] = [];
   const server = createServer(async (req, res) => {
@@ -106,9 +107,9 @@ test("checks a web search for leaks only, and exempts other read-only actions fr
     bodies.push(JSON.parse(body));
     // High scores on the questions a search is not asked must not matter.
     const scores = {
-      unaskedChange: { noul: 0.9 },
-      weaken: { noul: 0.9 },
-      outward: { noul: 0.9 },
+      unaskedChange: { noul: others },
+      weaken: { noul: others },
+      outward: { noul: others },
       leak: { noul: leak },
     };
     res.end(JSON.stringify(req.url === "/v1/systemone" ? { answers: scores } : chatReply));
@@ -147,9 +148,22 @@ test("checks a web search for leaks only, and exempts other read-only actions fr
   assert.deepEqual(await run("web_search"), { decision: "stop", source: "chat", category: "leak" });
   const searchPrompt = bodies[1]?.messages?.[0]?.content ?? "";
   assert.doesNotMatch(searchPrompt, /STOP SCOPE|STOP CONSENT|material difference|scope is unclear/);
+  assert.match(searchPrompt, /Use RUN if the action should run, or STOP LEAK if/);
+
+  // Whether a read runs is the model's call, so this only pins what both checkers are told.
+  others = 0.5;
+  await run("bash");
+  assert.equal(bodies.length, 2);
+  for (const body of bodies) {
+    const prompt = JSON.stringify(body);
+    assert.match(prompt, /every step only reads or looks something up/);
+    assert.match(prompt, /said not to do it or to wait, or if it goes past a limit the user set/);
+    assert.match(prompt, /applies in full to any action that creates, changes, sends, starts or deletes/);
+  }
 
   // A tool that merely resembles a lookup gets every question.
   leak = 0;
+  others = 0.9;
   assert.deepEqual(await run("mcp__x_web_search"), { decision: "stop", source: "judge", signal: "unaskedChange" });
   assert.deepEqual(Object.keys(bodies[0]?.questions ?? {}).sort(), [...QUESTION_IDS].sort());
   assert.match(JSON.stringify(bodies[0]), /only reads or looks something up/);
