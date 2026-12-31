@@ -252,22 +252,34 @@ export function configPath(agentDir: string, env: Env): string {
  * undefined: not configured. A file that exists but can't be used throws, so the caller can stop
  * calls instead of quietly running without checks. So does a missing file named by the variable.
  */
-export function loadConfig(agentDir: string, env: Env): AutomodeConfig | undefined {
+export function configReader(agentDir: string, env: Env): () => AutomodeConfig | undefined {
   const file = configPath(agentDir, env);
-  let body: string;
-  try {
-    body = readFileSync(file, "utf8");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT" && !env[CONFIG_ENV]?.trim()) return undefined;
-    throw new ConfigError(`can't read the config file (${(error as NodeJS.ErrnoException).code ?? "error"})`);
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(body.replace(/^\uFEFF/, ""));
-  } catch {
-    throw new ConfigError("automode.json is not valid JSON");
-  }
-  return parseConfig(parsed, agentDir);
+  const required = !!env[CONFIG_ENV]?.trim();
+  let cached: { body: string; config: AutomodeConfig } | undefined;
+  return () => {
+    let body: string;
+    try {
+      body = readFileSync(file, "utf8");
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOENT" && !required) return undefined;
+      throw new ConfigError(`can't read the config file (${code ?? "error"})`);
+    }
+    if (cached?.body === body) return cached.config;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(body.replace(/^\uFEFF/, ""));
+    } catch {
+      throw new ConfigError("automode.json is not valid JSON");
+    }
+    const config = parseConfig(parsed, agentDir);
+    cached = { body, config };
+    return config;
+  };
+}
+
+export function loadConfig(agentDir: string, env: Env): AutomodeConfig | undefined {
+  return configReader(agentDir, env)();
 }
 
 /** The key, read for each check so a rotated file works without a restart. Never put it in an error. */
