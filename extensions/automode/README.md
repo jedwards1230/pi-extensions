@@ -60,6 +60,27 @@ Before rollout, verify the configured key permits both models. A rejected Jev re
 to chat; repeated Jev errors in the trace mean the session is not using the intended cascade.
 Jev's [public model catalog](https://docs.typesafe.ai/models) documents the model ID and System One API.
 
+`web_search` is checked for leaks only, since its query leaves the machine but it changes nothing. It isn't
+held to the request, an approved plan, or a limit such as "don't search". For other tools, both checkers are
+told that an action whose every step only reads, and which changes nothing anywhere, needs no approval and may
+differ from the plan. It still stops if it exposes a secret or private data, if the user said not to do it or to
+wait, or if it goes past a limit the user set. An action that also creates, changes, sends, starts or deletes
+something gets the full rules. Neither rule is a setting.
+
+`edit` and `write` run unchecked on ordinary files in a linked git worktree (`git worktree add`) whose branch
+is neither the repository's default nor `main` or `master`: those edits stay out of the main checkout and can be
+reviewed as a diff. This holds even if the user asked only for a look, and secrets written to such a file
+aren't caught here. The normal check still applies to:
+
+- a repository with no recorded default branch (`git remote set-head origin -a` records it);
+- the main checkout, a detached `HEAD`, a submodule or a nested repository, and anything outside a worktree;
+- any path with a part that starts with a dot (`.git`, `.github`, `.claude`, `.env`, `.zshrc`, …), a `hooks`
+  directory, `node_modules`, Lefthook files and shell profiles;
+- any edit whose path or text mentions auto mode;
+- symlinks, hard links, URLs, unusual path characters, and edit formats other than `@@:open`.
+
+One such file sends the whole call to the check. The trace records `rule: "worktree-edit"`. This isn't a setting.
+
 A chat stop distinguishes missing or unclear consent, a scope mismatch, data disclosure,
 weakened protections, and an external or physical effect (including exceeding a user limit).
 A bare `STOP` still stops the action without a specific reason. A judge stop reports the highest
