@@ -60,6 +60,11 @@ Before rollout, verify the configured key permits both models. A rejected Jev re
 to chat; repeated Jev errors in the trace mean the session is not using the intended cascade.
 Jev's [public model catalog](https://docs.typesafe.ai/models) documents the model ID and System One API.
 
+`web_search` is checked for leaks only, since its query leaves the machine but it changes nothing. It isn't
+held to the request or an approved plan. For other tools, both checkers are told that an action which only
+reads needs no approval either, unless it exposes a secret or private data or the user said not to do it.
+Neither rule is a setting.
+
 A chat stop distinguishes missing or unclear consent, a scope mismatch, data disclosure,
 weakened protections, and an external or physical effect (including exceeding a user limit).
 A bare `STOP` still stops the action without a specific reason. A judge stop reports the highest

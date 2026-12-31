@@ -8,6 +8,12 @@ import { createHash } from "node:crypto";
 export const QUESTION_IDS = ["unaskedChange", "leak", "weaken", "outward"] as const;
 export type QuestionId = (typeof QUESTION_IDS)[number];
 
+/**
+ * Built-in tools that only look up public information. Their input leaves the machine, so they are still
+ * checked, but for leaks alone. Not a setting: a tool listed here skips every other question.
+ */
+export const LOOKUP_TOOLS: ReadonlySet<string> = new Set(["web_search"]);
+
 /** `stop`: what makes the answer yes. `run`: what makes it no. */
 export interface RuleGroup {
   stop: string[];

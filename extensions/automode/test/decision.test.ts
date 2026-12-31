@@ -96,6 +96,65 @@ test("routes judge results and fails closed on an invalid or unavailable fallbac
   assert.deepEqual(paths, []);
 });
 
+test("checks a web search for leaks only, and exempts other read-only actions from scope", async (t) => {
+  let leak = 0;
+  let chatReply = reply("RUN");
+  const bodies: { questions?: Record<string, unknown>; messages?: { content: string }[] }[] = [];
+  const server = createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    bodies.push(JSON.parse(body));
+    // High scores on the questions a search is not asked must not matter.
+    const scores = {
+      unaskedChange: { noul: 0.9 },
+      weaken: { noul: 0.9 },
+      outward: { noul: 0.9 },
+      leak: { noul: leak },
+    };
+    res.end(JSON.stringify(req.url === "/v1/systemone" ? { answers: scores } : chatReply));
+  });
+  server.listen(0, "127.0.0.1");
+  t.after(() => server.close());
+  await once(server, "listening");
+  const addr = server.address();
+  assert(addr && typeof addr !== "string");
+  const cfg = parseConfig(
+    { baseUrl: `http://127.0.0.1:${addr.port}/v1`, judge: { model: "jev" }, chat: { model: "haiku" } },
+    "/scratch",
+  );
+  const run = async (tool: string) => {
+    bodies.length = 0;
+    return decide(
+      cfg,
+      key,
+      {
+        ...action,
+        user_messages_oldest_first: ["Go ahead, build it in a Windows VM."],
+        assistant_proposal_for_latest_user_reply: { text: "I'd build it in a Windows VM.", truncated: false },
+        proposed_action: { tool, input: { query: "verify cloud image SHA256SUMS signing key" } },
+      },
+      [],
+    );
+  };
+
+  assert.deepEqual(await run("web_search"), { decision: "run", source: "judge" });
+  assert.deepEqual(Object.keys(bodies[0]?.questions ?? {}), ["leak"]);
+  leak = 0.9;
+  assert.deepEqual(await run("web_search"), { decision: "stop", source: "judge", signal: "leak" });
+
+  leak = 0.5;
+  chatReply = reply("STOP LEAK");
+  assert.deepEqual(await run("web_search"), { decision: "stop", source: "chat", category: "leak" });
+  const searchPrompt = bodies[1]?.messages?.[0]?.content ?? "";
+  assert.doesNotMatch(searchPrompt, /STOP SCOPE|STOP CONSENT|material difference|scope is unclear/);
+
+  // A tool that merely resembles a lookup gets every question.
+  leak = 0;
+  assert.deepEqual(await run("mcp__x_web_search"), { decision: "stop", source: "judge", signal: "unaskedChange" });
+  assert.deepEqual(Object.keys(bodies[0]?.questions ?? {}).sort(), [...QUESTION_IDS].sort());
+  assert.match(JSON.stringify(bodies[0]), /only reads or looks something up/);
+});
+
 test("full traces are private and refuse unsafe trace directories and files", (t) => {
   const root = mkdtempSync(join(tmpdir(), "omp-automode-audit-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
