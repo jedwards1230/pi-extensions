@@ -60,6 +60,11 @@ Before rollout, verify the configured key permits both models. A rejected Jev re
 to chat; repeated Jev errors in the trace mean the session is not using the intended cascade.
 Jev's [public model catalog](https://docs.typesafe.ai/models) documents the model ID and System One API.
 
+Chat uses the provider's default reasoning effort unless you set `chat.reasoningEffort: "low"` in
+the JSON config. That sends `reasoning_effort: "low"` to `/chat/completions` only. Leave it unset
+until you've evaluated the option with your checker and proxy. This option does not shrink the
+output cap or change the verdict rules.
+
 `web_search` is checked for leaks only, since its query leaves the machine but it changes nothing. It isn't
 held to the request, an approved plan, or a limit such as "don't search". For other tools, both checkers are
 told that an action whose every step only reads, and which changes nothing anywhere, needs no approval and may
@@ -100,13 +105,15 @@ that recognize it, such as Paseo, show Approve and Deny buttons. Those clients l
 additional arguments, so a notification just before the prompt names the tool and lists those details.
 Other tools, and calls that format can't show in full, get a Yes or No question.
 
-Text the user types into one of omp's `ask` forms in the main session counts as a direct message, under the
-same limits. omp does not mark which answers were typed, and the agent writes the form, so an answer counts only if
-its words appear nowhere in the form, markup included. A short answer such as `stop` or `2` can match by chance and
-be ignored, so give approval or limits in a full sentence. Picking an option adds nothing, since the agent wrote that text. Neither does a
-form that timed out, was shown by a script, contains scripting (`<script>`, event attributes, `javascript:`, backslash
-escapes), or contains markup that can't be read with certainty (comments, malformed tags, character references other
-than common punctuation).
+An explicit choice in a native `ask` approval form can authorize the action shown there without retyping it.
+Use one radio group, wrap each input and its visible answer in a label, and describe the exact action, targets and
+limits in visible text. Give the options distinct short values such as `approve` and `decline`. Don't preselect
+the affirmative answer. The checker sees the selected label and the displayed scope, not the unchosen answers.
+It still checks the proposed action against that scope and any direct user limits. Nothing is approved by a
+default, timeout, scripted form, or choice with ambiguous scope, and decisions are not restored on resume.
+
+Free text still counts as a direct message only if its words appear nowhere in the form, markup included.
+This prevents agent-written form text from being mistaken for user speech.
 
 ## Traces and limits
 
@@ -124,7 +131,9 @@ tool name and input. A main-session check also includes the bounded assistant ex
 with the latest direct user reply. A subagent check instead includes the task its parent gave it.
 Visible assistant text can still quote private data: use only a proxy and providers approved for
 that data. The extension writes the excerpt only to `full` check traces, alongside the other
-selected context and model requests. `decisions` keeps metadata only; `off` keeps no traces.
+selected context and model requests. `decisions` keeps metadata only; `off` keeps no traces. Both
+`decisions` and `full` record the configured checker model, explicitly selected chat effort,
+reported token counts, and a fixed category for a failed check when available.
 
 This is a model-based approval check, not a sandbox. It only sees calls routed through omp's `tool_call` hook in sessions that load the extension. omp can omit extensions in restricted subagents and when explicitly launched without extensions. The check cannot constrain what an approved shell process or an approved tool does internally. Do not combine it with extensions that rewrite the checked tool inputs. Keep native approval rules and hard denies for consequential operations; an approval by auto mode does not satisfy a separate native approval prompt. Thresholds are starting points, not a production accuracy claim for this prompt and configuration.
 
@@ -173,12 +182,21 @@ and one of the shapes below. With `--versions`, `decision`, `check`, and `review
 characters of the commit and the first 8 of the policy hash in the trace record, if it has them, with
 or without `--versions`.
 
-| `kind`      | Other fields                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `heartbeat` | `read_errors`, a cumulative count of source read failures since the collector started. Emitted at startup and about once a minute. A heartbeat with zero errors does not imply that either agent is writing traces.                                                                                                                                                                                                                                                                     |
-| `decision`  | `agent`: `pi` or `omp`; `outcome`: `allow`, `block`, `skip`, or `error`; `route`: `local`, `classifier`, `jev`, `haiku`, or `fallback`. Pi's read-only and explicit local allows count as `allow`. In omp, `fallback` means the chat stage ran after the judge; `haiku` is chat-only. Routes name roles, not the configured model IDs. A later one-time approval does not change the reported model verdict.                                                                            |
-| `check`     | `agent`: `pi` or `omp`; `stage`: `pi-classifier`, `jev`, or `haiku`; `status`: `ok` or `error`; `ms`: finite duration between 0 and 120,000. Pi emits one combined check per classifier record, including all retries. A successful policy block is `ok`; a fail-closed classifier failure is `error`. omp emits one check for each recorded judge or chat attempt. `model`, the configured checker model, is present if the trace has it; omp records it only at the `full` log level. |
-| `version`   | `agent`, plus the `--versions` fields given for it. Emitted with each heartbeat.                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `kind`      | Other fields                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `heartbeat` | `read_errors`, a cumulative count of source read failures since the collector started. Emitted at startup and about once a minute. A heartbeat with zero errors does not imply that either agent is writing traces.                                                                                                                                                                                                               |
+| `decision`  | `agent`: `pi` or `omp`; `outcome`: `allow`, `block`, `skip`, or `error`; `route`: `local`, `classifier`, `jev`, `haiku`, or `fallback`. Pi's read-only and explicit local allows count as `allow`. In omp, `fallback` means the chat stage ran after the judge; `haiku` is chat-only. Routes name roles, not the configured model IDs. A later one-time approval does not change the reported model verdict.                      |
+| `check`     | `agent`: `pi` or `omp`; `stage`: `pi-classifier`, `jev`, or `haiku`; `status`: `ok` or `error`; `ms`: finite duration between 0 and 120,000. Pi emits one combined check per classifier record, including all retries. A successful policy block is `ok`; a fail-closed classifier failure is `error`. omp emits one check for each recorded judge or chat attempt. `model` is the configured checker model if present and valid. |
+| `version`   | `agent`, plus the `--versions` fields given for it. Emitted with each heartbeat.                                                                                                                                                                                                                                                                                                                                                  |
+
+OMP `check` events can also include `effort: "low"` (only for opted-in chat checks) and the reported
+`input_tokens`, `cache_read_tokens`, `cache_write_tokens`, `output_tokens`, and `reasoning_tokens`.
+These counts are nonnegative integers; an omitted count means unavailable, not zero. They are
+reported as provided, not added together: a provider's input or output count can already include
+its cache or reasoning counts. Failed checks may have usage and can also have a `failure` category:
+`credential-in-input`, `deadline`, `http`, `invalid-json`, `invalid-scores`, `invalid-verdict`,
+`rate-limit`, `timeout`, or `unavailable`. Historical records still project, without new fields
+where the trace lacks the corresponding metadata.
 
 OMP `decision` events include `review_mode: "ask"` for successful classifier checks in interactive
 main sessions where a stop can trigger a prompt. Use these as the denominator for the prompt rate;

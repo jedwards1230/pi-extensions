@@ -58,7 +58,7 @@ interface Events {
   message_end: { message: Message };
   agent_end: { messages: readonly Message[]; willContinue?: boolean };
   tool_call: Call;
-  tool_result: Call & { isError: boolean; content?: unknown };
+  tool_result: Call & { isError: boolean; content?: unknown; details?: unknown };
   session_start: unknown;
   session_switch: unknown;
   session_clear: unknown;
@@ -77,6 +77,7 @@ interface SessionState {
   /** Matched at before_agent_start, but only usable once the user message is actually delivered. */
   pendingReply?: { excerpt: Excerpt; started: boolean };
   pairedProposal?: Excerpt;
+  formSelection?: ActionState["user_form_selection"];
   messages: string[];
   /** What the parent agent asked a subagent to do. */
   task?: string;
@@ -90,17 +91,16 @@ interface SessionState {
 const agents = new Map<string, { agent: Context["agent"]; state: SessionState }>();
 const MAX_DEPTH = 16;
 
-/** The direct user messages of the main session above this agent; none if the chain can't be followed. */
-function userMessages(agent: Context["agent"], own: SessionState): string[] {
-  if (agent.kind === "main") return [...own.messages];
+/** The current user's context must come from the main session, never from a subagent or transcript. */
+function userSession(agent: Context["agent"], own: SessionState): SessionState | undefined {
+  if (agent.kind === "main") return own;
   let parentId = agent.parentId;
   for (let depth = 0; parentId !== undefined && depth < MAX_DEPTH; depth++) {
     const parent = agents.get(parentId);
-    if (!parent) return [];
-    if (parent.agent.kind === "main") return [...parent.state.messages];
+    if (!parent) return;
+    if (parent.agent.kind === "main") return parent.state;
     parentId = parent.agent.parentId;
   }
-  return [];
 }
 
 interface OmpExtension {
@@ -151,6 +151,110 @@ export function typedAnswers(input: unknown, content: unknown): string[] {
       const words = wordsOnly(answer);
       return words !== "" && !written.some((form) => form.includes(words));
     });
+}
+
+const APPROVAL_TAG = /<\/?(?:p|ul|ol|li|fieldset|legend|b|strong|i|em|pre|code|br)\s*\/?>/gi;
+const RADIO_ATTR =
+  /(?:^|\s)(type|name|value)=(?:"([^"]*)"|'([^']*)'|([^\s"'=]+))(?=\s|$)|(?:^|\s)(checked|required)(?=\s|$)/gi;
+const APPROVAL_ENTITIES: Readonly<Record<string, string>> = {
+  "&amp;": "&",
+  "&lt;": "<",
+  "&gt;": ">",
+  "&quot;": '"',
+  "&apos;": "'",
+  "&#39;": "'",
+};
+
+// A native ask result carries the rendered question and option label, but doesn't say whether a
+// default was accepted. Recognize a plain, single radio group so only a non-preselected choice
+// supplies authorization. Never send alternatives or hidden values as user input.
+function formSelection(
+  input: unknown,
+  content: unknown,
+  details: unknown,
+  limit: number,
+): ActionState["user_form_selection"] {
+  const html = (input as { html?: unknown } | undefined)?.html;
+  const text = Array.isArray(content) && content.length === 1 && content[0]?.type === "text" && content[0].text;
+  const result = details as
+    | { answers?: { name: string; question: string; answer: string }[]; timedOut?: boolean; notes?: unknown[] }
+    | undefined;
+  if (
+    typeof html !== "string" ||
+    typeof text !== "string" ||
+    !Array.isArray(result?.answers) ||
+    result.answers.length !== 1 ||
+    result.timedOut ||
+    result.notes?.length
+  )
+    return;
+  const form = /^\s*<form>([\s\S]*)<\/form>\s*$/i.exec(html)?.[1];
+  const json = /^User answers:\n(\{\n[\s\S]*?\n\})\s*$/.exec(text)?.[1];
+  const { name, question, answer } = result.answers[0] ?? {};
+  if (
+    !form ||
+    !json ||
+    typeof name !== "string" ||
+    !name ||
+    typeof question !== "string" ||
+    typeof answer !== "string" ||
+    !answer.trim()
+  )
+    return;
+  let data: unknown;
+  try {
+    data = JSON.parse(json);
+  } catch {
+    return;
+  }
+  if (!data || typeof data !== "object" || Object.keys(data).length !== 1 || !Object.hasOwn(data, name)) return;
+  const selected = (data as Record<string, unknown>)[name];
+  if (typeof selected !== "string" || !selected) return;
+
+  const plain = (value: string) =>
+    value
+      .replace(APPROVAL_TAG, " ")
+      .replace(PUNCTUATION, (entity) => APPROVAL_ENTITIES[entity] ?? " ")
+      .replace(/\s+/g, " ")
+      .trim();
+  const validMarkup = (value: string) => !/[<&]/.test(value.replace(PUNCTUATION, "").replace(APPROVAL_TAG, ""));
+  const label = /<label>\s*<input\s+([^<>]+?)\/?>\s*([\s\S]*?)<\/label>/gi;
+  const values = new Set<string>();
+  let matched = false;
+  for (const [, attrs = "", caption = ""] of form.matchAll(label)) {
+    const specs = [...attrs.matchAll(RADIO_ATTR)];
+    if (attrs.replace(RADIO_ATTR, "").trim()) return;
+    const fields = new Map(
+      specs.map(([, k, double, single, bare, flag]) => [
+        (k ?? flag ?? "").toLowerCase(),
+        double ?? single ?? bare ?? "",
+      ]),
+    );
+    const value = fields.get("value");
+    if (
+      fields.size !== specs.length ||
+      fields.get("type") !== "radio" ||
+      fields.get("name") !== name ||
+      !value ||
+      !/^[\w.-]+$/.test(value) ||
+      values.has(value) ||
+      !validMarkup(caption)
+    )
+      return;
+    values.add(value);
+    if (value === selected) matched = !fields.has("checked") && plain(caption) === answer.trim();
+  }
+  const contextSource = form.replace(label, " ");
+  const context = plain(contextSource);
+  if (
+    !matched ||
+    values.size < 2 ||
+    !validMarkup(contextSource) ||
+    !context ||
+    context.length + question.length + answer.length > limit
+  )
+    return;
+  return { context, question, answer };
 }
 
 function proposalExcerpt(message: Message, limit: number): Excerpt | undefined {
@@ -411,7 +515,7 @@ export default function (omp: OmpExtension): void {
     // Queued or expanded text is not treated as authorization unless it matches ingress exactly.
     const submitted = state.submitted;
     state.proposal = state.pendingReply = state.pairedProposal = state.submitted = undefined;
-    state.pendingDirect = undefined;
+    state.pendingDirect = state.formSelection = undefined;
     if (!submitted || event.prompt.trim() !== submitted.text) {
       state.messages.length = 0;
       return;
@@ -436,36 +540,39 @@ export default function (omp: OmpExtension): void {
       if (state.pendingReply?.started) state.pendingReply = undefined;
       else if (state.pendingReply) state.pendingReply.started = true;
     });
-    omp.on("agent_end", (event, ctx) => {
-      if (ctx.agent.kind !== "main") return;
-      const state = session(ctx);
-      const proposal = state.proposal;
-      state.proposal = state.pairedProposal = state.pendingReply = undefined;
-      // The event contains the entire active context, including restored history. Only corroborate
-      // the live message_end with its final message and the current transcript leaf; never search back.
-      const last = event.messages.at(-1);
-      if (
-        !proposal ||
-        event.willContinue ||
-        last?.role !== "assistant" ||
-        last.stopReason !== "stop" ||
-        last.timestamp !== proposal.timestamp
-      )
-        return;
-      const leaf = ctx.sessionManager.getLeafEntry();
-      if (leaf?.type !== "message" || leaf.message?.timestamp !== proposal.timestamp) return;
-      const excerpt = proposalExcerpt(leaf.message, proposalLimit);
-      if (excerpt?.text === proposal.excerpt.text && excerpt.truncated === proposal.excerpt.truncated) {
-        state.proposal = { ...proposal, leafId: leaf.id };
-      }
-    });
   }
+  omp.on("agent_end", (event, ctx) => {
+    if (ctx.agent.kind !== "main") return;
+    const state = session(ctx);
+    if (!event.willContinue) state.formSelection = undefined;
+    if (proposalLimit === 0) return;
+    const proposal = state.proposal;
+    state.proposal = state.pairedProposal = state.pendingReply = undefined;
+    // The event contains the entire active context, including restored history. Only corroborate
+    // the live message_end with its final message and the current transcript leaf; never search back.
+    const last = event.messages.at(-1);
+    if (
+      !proposal ||
+      event.willContinue ||
+      last?.role !== "assistant" ||
+      last.stopReason !== "stop" ||
+      last.timestamp !== proposal.timestamp
+    )
+      return;
+    const leaf = ctx.sessionManager.getLeafEntry();
+    if (leaf?.type !== "message" || leaf.message?.timestamp !== proposal.timestamp) return;
+    const excerpt = proposalExcerpt(leaf.message, proposalLimit);
+    if (excerpt?.text === proposal.excerpt.text && excerpt.truncated === proposal.excerpt.truncated) {
+      state.proposal = { ...proposal, leafId: leaf.id };
+    }
+  });
   omp.on("message_end", ({ message }, ctx) => {
     if (ctx.agent.kind !== "main") return;
     const state = session(ctx);
     const excerpt = proposalLimit > 0 ? proposalExcerpt(message, proposalLimit) : undefined;
     state.proposal = excerpt ? { excerpt, timestamp: message.timestamp } : undefined;
     if (message.role === "user") {
+      state.formSelection = undefined;
       const direct = state.pendingDirect;
       state.pendingDirect = undefined;
       state.pairedProposal =
@@ -509,8 +616,13 @@ export default function (omp: OmpExtension): void {
   omp.on("tool_result", (event, ctx) => {
     const state = session(ctx);
     // A call with a parent came from a script, which can define its own "ask".
-    if (event.toolName === "ask" && !event.isError && !event.parentToolCallId && ctx.agent.kind === "main") {
-      for (const answer of typedAnswers(event.input, event.content)) {
+    if (event.toolName === "ask" && !event.parentToolCallId && ctx.agent.kind === "main") {
+      state.formSelection =
+        !event.isError && ctx.hasUI
+          ? formSelection(event.input, event.content, event.details, context.userMessageChars)
+          : undefined;
+      if (state.formSelection) state.pairedProposal = undefined;
+      for (const answer of event.isError ? [] : typedAnswers(event.input, event.content)) {
         if (answer.length > context.userMessageChars) continue;
         addMessage(state, answer);
         // The paired proposal belongs to the message before this answer.
@@ -561,9 +673,11 @@ export default function (omp: OmpExtension): void {
       const started = performance.now();
       const attempts: Attempt[] = [];
       const state = session(ctx);
+      const user = userSession(ctx.agent, state);
       const action: ActionState = {
         working_directory: ctx.cwd,
-        user_messages_oldest_first: userMessages(ctx.agent, state),
+        user_messages_oldest_first: user ? [...user.messages] : [],
+        ...(user?.formSelection && { user_form_selection: user.formSelection }),
         ...(ctx.agent.kind === "main" &&
           state.pairedProposal && {
             assistant_proposal_for_latest_user_reply: state.pairedProposal,
@@ -584,10 +698,7 @@ export default function (omp: OmpExtension): void {
         ...(canReview && verdict && verdict.decision !== "error" && { reviewMode: "ask" }),
         error,
         ms: Math.round(performance.now() - started),
-        attempts:
-          cfg.log.level === "full"
-            ? attempts
-            : attempts.map(({ stage, status, scores, error, ms }) => ({ stage, status, scores, error, ms })),
+        attempts,
         ...(cfg.log.level === "full" && !oversized && { action, rules: cfg.rules }),
       });
       if (!recorded) return block(traceFailure);
@@ -602,7 +713,11 @@ export default function (omp: OmpExtension): void {
       if (verdict.decision === "error") {
         return block(`Auto mode could not check this action. ${checkerFailures[verdict.failure]}`);
       }
-      const reason = stopReason(verdict, action.user_messages_oldest_first.length > 0, canReview);
+      const reason = stopReason(
+        verdict,
+        action.user_messages_oldest_first.length > 0 || !!action.user_form_selection,
+        canReview,
+      );
       if (canReview) {
         const category = verdict.source === "judge" ? verdict.signal : verdict.category;
         const native = nativeApproval(action.proposed_action, reason);

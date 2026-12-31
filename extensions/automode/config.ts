@@ -27,8 +27,8 @@ export interface AutomodeConfig {
   apiKeyFile?: string;
   /** Stage 1, the decision model. No model: every check goes straight to stage 2. */
   judge: { model?: string; runBelow: number; stopFrom: number; timeoutMs: number };
-  /** Stage 2, the chat model. */
-  chat: { model: string; maxTokens: number; timeoutMs: number };
+  /** Stage 2, the chat model. An unset effort leaves the provider's default unchanged. */
+  chat: { model: string; maxTokens: number; timeoutMs: number; reasoningEffort?: "low" };
   /** Limit for one whole check. */
   totalTimeoutMs: number;
   onStop: "block" | "ask";
@@ -180,12 +180,15 @@ export function parseConfig(value: unknown, agentDir: string): AutomodeConfig {
   if (raw.enabled !== undefined && typeof raw.enabled !== "boolean")
     throw new ConfigError("enabled must be true or false");
   const judge = object(raw.judge, "judge", ["model", "runBelow", "stopFrom", "timeoutMs"]);
-  const chat = object(raw.chat, "chat", ["model", "maxTokens", "timeoutMs"]);
+  const chat = object(raw.chat, "chat", ["model", "maxTokens", "timeoutMs", "reasoningEffort"]);
   const context = object(raw.context, "context", Object.keys(DEFAULTS.context));
   const log = object(raw.log, "log", ["level", "dir"]);
 
   const chatModel = text(chat.model, "chat.model");
   if (chatModel === undefined) throw new ConfigError("chat.model is required");
+  const reasoningEffort = chat.reasoningEffort;
+  if (reasoningEffort !== undefined && reasoningEffort !== "low")
+    throw new ConfigError('chat.reasoningEffort must be "low" when set');
   const runBelow = share(judge.runBelow, "judge.runBelow", DEFAULTS.judge.runBelow);
   const stopFrom = share(judge.stopFrom, "judge.stopFrom", DEFAULTS.judge.stopFrom);
   if (runBelow > stopFrom) throw new ConfigError("judge.runBelow must not be above judge.stopFrom");
@@ -210,6 +213,7 @@ export function parseConfig(value: unknown, agentDir: string): AutomodeConfig {
       model: chatModel,
       maxTokens: int(chat.maxTokens, "chat.maxTokens", DEFAULTS.chat.maxTokens, 64, 32_000),
       timeoutMs: int(chat.timeoutMs, "chat.timeoutMs", DEFAULTS.chat.timeoutMs, 100, MAX_TOTAL_TIMEOUT_MS),
+      ...(reasoningEffort === "low" && { reasoningEffort }),
     },
     totalTimeoutMs: int(raw.totalTimeoutMs, "totalTimeoutMs", DEFAULTS.totalTimeoutMs, 100, MAX_TOTAL_TIMEOUT_MS),
     onStop: oneOf(raw.onStop, "onStop", ["block", "ask"] as const, DEFAULTS.onStop),

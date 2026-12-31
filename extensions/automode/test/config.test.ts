@@ -65,6 +65,8 @@ describe("config", () => {
     ["credentials in the URL", { ...minimal, baseUrl: "https://a:b@llm.example.com" }],
     ["an unknown setting", { ...minimal, onstop: "ask" }],
     ["an unknown nested setting", { ...minimal, judge: { threshold: 0.5 } }],
+    ["an unsupported chat reasoning effort", { ...minimal, chat: { ...minimal.chat, reasoningEffort: "high" } }],
+    ["a null chat reasoning effort", { ...minimal, chat: { ...minimal.chat, reasoningEffort: null } }],
     ["an oversized proposal budget", { ...minimal, context: { assistantProposalChars: 8_001 } }],
     ["thresholds that cross", { ...minimal, judge: { runBelow: 0.9, stopFrom: 0.5 } }],
     ["a check longer than omp allows", { ...minimal, totalTimeoutMs: 30_000 }],
