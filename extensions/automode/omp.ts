@@ -550,10 +550,12 @@ export default function (omp: OmpExtension): void {
       key = readKey(cfg, process.env);
       const error = oversized ? "action-too-large" : !key ? "missing-credential" : undefined;
       const verdict = key && !error ? await decide(cfg, key, action, attempts) : undefined;
+      const canReview = cfg.onStop === "ask" && ctx.hasUI && ctx.agent.kind === "main";
       const recorded = audit({
         type: "decision",
         decision: verdict?.decision ?? "error",
         source: verdict?.source ?? "local",
+        ...(canReview && verdict && verdict.decision !== "error" && { reviewMode: "ask" }),
         error,
         ms: Math.round(performance.now() - started),
         attempts:
@@ -574,21 +576,26 @@ export default function (omp: OmpExtension): void {
       if (verdict.decision === "error") {
         return block(`Auto mode could not check this action. ${checkerFailures[verdict.failure]}`);
       }
-      if (cfg.onStop === "ask" && ctx.hasUI && ctx.agent.kind === "main") {
+      if (canReview) {
+        const category = verdict.source === "judge" ? verdict.signal : verdict.category;
+        const reason = category
+          ? `The checker flagged ${stopDetails[category].concern}.`
+          : "The checker did not specify a reason.";
+        const details = reviewDetails(action.proposed_action, reason);
+        const review = { type: "review", reason: category ?? "unspecified" };
+        if (!audit({ ...review, event: "requested" })) return block(traceFailure);
+        const prompted = performance.now();
         let approved: boolean;
         try {
-          const category = verdict.source === "judge" ? verdict.signal : verdict.category;
-          const reason = category
-            ? `The checker flagged ${stopDetails[category].concern}.`
-            : "The checker did not specify a reason.";
-          approved = await ctx.ui.confirm(
-            "Auto mode stopped this action. Run it once?",
-            reviewDetails(action.proposed_action, reason),
-          );
+          approved = await ctx.ui.confirm("Auto mode stopped this action. Run it once?", details);
         } catch {
+          if (!audit({ ...review, event: "error", ms: Math.round(performance.now() - prompted) })) {
+            return block(traceFailure);
+          }
           return block("Auto mode could not complete one-time review. Tell the user the action was not approved.");
         }
-        if (!audit({ type: "review", approved })) return block(traceFailure);
+        const ms = Math.round(performance.now() - prompted);
+        if (!audit({ ...review, event: approved ? "approved" : "not_approved", ms })) return block(traceFailure);
         if (approved) return;
         return block("Auto mode stopped this action. The user did not approve it in one-time review.");
       }

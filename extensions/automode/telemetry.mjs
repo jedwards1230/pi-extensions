@@ -18,6 +18,8 @@ const VERSION = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/;
 const VERSION_FIELDS = ["harness", "extension", "policy"];
 const MODEL = /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$/;
 const POLICY_HASH = /^[0-9a-f]{64}$/;
+const REVIEW_REASONS = new Set(["consent", "unaskedChange", "leak", "weaken", "outward", "unspecified"]);
+const REVIEW_RESULTS = new Set(["approved", "not_approved", "error"]);
 const GUARD_REQUEST = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const GUARDS = new Set(["precommit-default-branch-guard", "worktree-remove-guard", "file-protection", "multiple"]);
 const GUARD_REASONS = new Set(["default_branch", "unresolved_target", "guard_policy"]);
@@ -48,6 +50,19 @@ const outcome = (value) => (value === "allow" ? "allow" : value === "block" ? "b
 const matching = (pattern, value) => typeof value === "string" && pattern.test(value);
 const modelOf = (value) => (matching(MODEL, value) ? { model: value } : {});
 const duration = (ms) => Number.isFinite(ms) && ms >= 0 && ms <= MAX_MS;
+
+function policyOf(row) {
+  return matching(POLICY_HASH, row.policy) ? { policy: row.policy.slice(0, 8) } : {};
+}
+
+function projectReview(row) {
+  const { reason, event, ms } = row;
+  if (!REVIEW_REASONS.has(reason)) return;
+  if (event === "requested") {
+    if (ms !== undefined) return;
+  } else if (!REVIEW_RESULTS.has(event) || !Number.isSafeInteger(ms) || ms < 0) return;
+  return { kind: "review", agent: "omp", reason, event, ...(ms === undefined ? {} : { ms }), ...policyOf(row) };
+}
 
 function projectGuard({ request, guard, reason, event, ms }) {
   if (!matching(GUARD_REQUEST, request) || !GUARDS.has(guard) || !GUARD_REASONS.has(reason)) return;
@@ -104,6 +119,11 @@ function* project(agent, record) {
     if (block) yield block;
     return;
   }
+  if (row?.type === "review") {
+    const review = projectReview(row);
+    if (review) yield review;
+    return;
+  }
   if (row?.type !== "decision") return;
   const result =
     row.decision === "run"
@@ -117,7 +137,8 @@ function* project(agent, record) {
             : undefined;
   if (!result) return;
   // omp records the hash of the rules each decision used, so it stays right across a config change.
-  const policy = matching(POLICY_HASH, row.policy) ? { policy: row.policy.slice(0, 8) } : {};
+  const policy = policyOf(row);
+  const review = row.reviewMode === "ask" && outcome(result) ? { review_mode: "ask" } : {};
   const attempts = Array.isArray(row.attempts) ? row.attempts : [];
   let judge = false;
   let chat = false;
@@ -140,9 +161,9 @@ function* project(agent, record) {
       yield { ...check("omp", stage, ok ? "ok" : "error", attempt.ms), ...policy, ...modelOf(attempt.request?.model) };
     }
   }
-  if (row.source === "judge") yield { ...decision("omp", result, "jev"), ...policy };
+  if (row.source === "judge") yield { ...decision("omp", result, "jev"), ...policy, ...review };
   else if (row.source === "chat") {
-    yield { ...decision("omp", result, judge ? "fallback" : "haiku"), ...policy };
+    yield { ...decision("omp", result, judge ? "fallback" : "haiku"), ...policy, ...review };
   } else if (row.source === "local" || (row.source === undefined && result === "skip")) {
     yield { ...decision("omp", result, "local"), ...policy };
   }
