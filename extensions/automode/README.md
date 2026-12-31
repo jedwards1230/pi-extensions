@@ -1,6 +1,6 @@
 # omp auto mode
 
-Checks tool requests in Oh My Pi before they run. This is separate from the Pi `@czottmann/pi-automode` package. Load it from a pinned checkout with `omp -e /path/to/extensions/automode/omp.ts`. No config file means no checks; an invalid config blocks tool calls. Check a disposable session before making it permanent.
+Checks tool requests in Oh My Pi before they run. This is separate from the Pi `@czottmann/pi-automode` package. Load it from a pinned checkout with `omp -e /path/to/extensions/automode/omp.ts`. At startup, no default config file means no checks; an invalid config blocks tool calls. Check a disposable session before making it permanent.
 
 Create `automode.json` in the omp agent directory (normally `~/.omp/agent`), or set `PI_AUTOMODE_CONFIG` to an alternate absolute or agent-directory-relative path. Example:
 
@@ -28,6 +28,11 @@ Create `automode.json` in the omp agent directory (normally `~/.omp/agent`), or 
 | `context`                 | Up to `userMessages` (6) matched direct messages of at most `userMessageChars` (8000) and `toolCalls` (8) prior tool outcomes, with names capped at `toolCallChars` (1000). Actions over `maxActionChars` (60000) are stopped, not clipped. A subagent is checked against the direct messages of the main session above it, read live, so a later "wait" applies to it too. The task its parent gave it is sent as well, up to `delegatedTaskChars` (12000) and then clipped: it can put ordinary development work in scope but can't authorize anything in a `stop` list. If the main session can't be found, the subagent has no user messages. Print/ACP, transformed messages and resumed history may lack direct-user context. |
 | `rules`                   | `environment` and `unaskedChange`, `leak`, `weaken`, `outward` question groups (`stop` and `run` lists). Omitted lists use defaults; `$defaults` expands the default list in overrides.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `log`                     | `off`, `decisions` (default), or `full`; `dir` defaults to `automode-log` under the agent directory. Use a directory under a trusted parent, not a shared writable parent.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+
+In an active session, saved policy changes such as `onStop` apply to the next tool call.
+A check or confirmation already in progress keeps the policy it started with.
+If the config disappears or becomes invalid, calls are blocked until a valid file is restored.
+Reload the extension to change `enabled`, `context`, or the config file path.
 
 `context.assistantProposalChars` bounds the visible assistant excerpt to 2,000 characters by
 default (0–8,000; set to `0` to turn it off). When the main session finishes on a visible

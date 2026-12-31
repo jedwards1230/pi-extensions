@@ -1,6 +1,6 @@
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { appendTrace } from "./audit.ts";
-import { type AutomodeConfig, loadConfig, readKey } from "./config.ts";
+import { type AutomodeConfig, configReader, readKey } from "./config.ts";
 import { type ActionState, type Attempt, decide, type Verdict } from "./decision.ts";
 import { hashOf } from "./policy.ts";
 
@@ -222,22 +222,34 @@ function stopReason(verdict: Extract<Verdict, { decision: "stop" }>): string {
 
 const traceFailure =
   "Auto mode could not safely write its decision trace. Ask the operator to check the trace directory and permissions.";
+const configFailure =
+  "Auto mode could not load its configuration. Ask the operator to check the active automode.json file.";
 
 export default function (omp: OmpExtension): void {
+  const readConfig = configReader(getAgentDir(), process.env);
   let config: AutomodeConfig | undefined;
   try {
-    config = loadConfig(getAgentDir(), process.env);
+    config = readConfig();
   } catch {
-    omp.on("tool_call", async () => ({
-      block: true,
-      reason: "Auto mode could not load its configuration. Ask the operator to check the active automode.json file.",
-    }));
+    omp.on("tool_call", async () => ({ block: true, reason: configFailure }));
     return;
   }
   if (!config?.enabled) return;
-  const cfg = config;
-  const policy = hashOf(cfg.rules);
-  const skip = new Set(cfg.skipTools);
+
+  // A running session collects context with the same bounds throughout its lifetime.
+  const context = config.context;
+  const snapshot = (cfg: AutomodeConfig) => ({ cfg, policy: hashOf(cfg.rules), skip: new Set(cfg.skipTools) });
+  let active = snapshot(config);
+  const refresh = () => {
+    try {
+      const next = readConfig();
+      if (!next) return undefined;
+      if (next !== active.cfg) active = snapshot(next);
+      return active;
+    } catch {
+      return undefined;
+    }
+  };
   const sessions = new Map<string, SessionState>();
   const session = (ctx: Context) => {
     const id = ctx.sessionManager.getSessionId();
@@ -250,7 +262,7 @@ export default function (omp: OmpExtension): void {
 
   const addMessage = (state: SessionState, text: string) => {
     state.messages.push(text);
-    if (state.messages.length > cfg.context.userMessages) state.messages.shift();
+    if (state.messages.length > context.userMessages) state.messages.shift();
   };
 
   omp.on("input", (event, ctx) => {
@@ -262,7 +274,7 @@ export default function (omp: OmpExtension): void {
     if (ctx.isIdle()) state.proposal = state.pendingReply = state.pairedProposal = undefined;
     if (event.source !== "interactive" && event.source !== "rpc") return;
     const text = event.text.trim();
-    if (!text || text.startsWith("/") || text.length > cfg.context.userMessageChars) return;
+    if (!text || text.startsWith("/") || text.length > context.userMessageChars) return;
     const leafId = proposal?.leafId;
     // An input already queued or sent while a response is running cannot acknowledge that response.
     const pair =
@@ -302,7 +314,7 @@ export default function (omp: OmpExtension): void {
       state.pendingReply = { excerpt: submitted.proposal.excerpt, started: false };
     }
   });
-  const proposalLimit = cfg.context.assistantProposalChars;
+  const proposalLimit = context.assistantProposalChars;
   if (proposalLimit > 0) {
     omp.on("agent_start", (_event, ctx) => {
       if (ctx.agent.kind !== "main") return;
@@ -376,19 +388,26 @@ export default function (omp: OmpExtension): void {
     // A call with a parent came from a script, which can define its own "ask".
     if (event.toolName === "ask" && !event.isError && !event.parentToolCallId && ctx.agent.kind === "main") {
       for (const answer of typedAnswers(event.input, event.content)) {
-        if (answer.length > cfg.context.userMessageChars) continue;
+        if (answer.length > context.userMessageChars) continue;
         addMessage(state, answer);
         // The paired proposal belongs to the message before this answer.
         state.pairedProposal = undefined;
       }
     }
-    if (cfg.context.toolCalls > 0) {
-      state.previous.push({ tool: event.toolName.slice(0, cfg.context.toolCallChars), isError: event.isError });
-      if (state.previous.length > cfg.context.toolCalls) state.previous.shift();
+    if (context.toolCalls > 0) {
+      state.previous.push({ tool: event.toolName.slice(0, context.toolCallChars), isError: event.isError });
+      if (state.previous.length > context.toolCalls) state.previous.shift();
     }
   });
 
   omp.on("tool_call", async (event, ctx) => {
+    const block = (reason: string) => ({
+      block: true as const,
+      reason: `${reason} Do not retry this action through another tool.`,
+    });
+    const current = refresh();
+    if (!current) return block(configFailure);
+    const { cfg, policy, skip } = current;
     const identity = {
       session: ctx.sessionManager.getSessionId(),
       agent: ctx.agent.kind,
@@ -397,10 +416,6 @@ export default function (omp: OmpExtension): void {
       tool: event.toolName,
       policy,
     };
-    const block = (reason: string) => ({
-      block: true as const,
-      reason: `${reason} Do not retry this action through another tool.`,
-    });
     let key: string | undefined;
     const audit = (row: object): boolean => {
       if (cfg.log.level === "off") return true;
@@ -425,11 +440,11 @@ export default function (omp: OmpExtension): void {
           state.pairedProposal && {
             assistant_proposal_for_latest_user_reply: state.pairedProposal,
           }),
-        ...(ctx.agent.kind === "sub" && { delegated_task: clip(state.task ?? "", cfg.context.delegatedTaskChars) }),
+        ...(ctx.agent.kind === "sub" && { delegated_task: clip(state.task ?? "", context.delegatedTaskChars) }),
         earlier_tool_calls: [...state.previous],
         proposed_action: { tool: event.toolName, input: event.input },
       };
-      const oversized = JSON.stringify(action.proposed_action).length > cfg.context.maxActionChars;
+      const oversized = JSON.stringify(action.proposed_action).length > context.maxActionChars;
       key = readKey(cfg, process.env);
       const error = oversized ? "action-too-large" : !key ? "missing-credential" : undefined;
       const verdict = key && !error ? await decide(cfg, key, action, attempts) : undefined;

@@ -155,6 +155,43 @@ test("blocks unchecked changes and offers one-time review only to the interactiv
     /could not load its configuration.*check the active automode\.json/,
   );
   assert.equal(confirmations, 2);
+
+  await t.test("reloads policy for the next call without changing a pending review", async () => {
+    const blocking = { ...config, onStop: "block" };
+    const reload = setup(blocking);
+    const gate = /could not load its configuration/;
+    respond = () => chat("STOP CONSENT");
+
+    blocked(await reload(change, interactive), /missing or unclear direct user authorization/);
+    writeFileSync(configPath, JSON.stringify({ ...config, onStop: "ask" }));
+    const reviewed = await reload(change, {
+      ...interactive,
+      ui: {
+        confirm: async (_title: string, body: string) => {
+          assert.deepEqual(JSON.parse(body), { tool: change.toolName, input: change.input });
+          writeFileSync(configPath, JSON.stringify(blocking));
+          blocked(await reload(change, interactive), /missing or unclear direct user authorization/);
+          return true;
+        },
+      },
+    });
+    assert.equal(reviewed, undefined);
+
+    const before = request.mock.callCount();
+    writeFileSync(configPath, "{");
+    blocked(await reload(change, interactive), gate);
+    blocked(await reload({ ...change, toolName: "read" }, interactive), gate);
+    rmSync(configPath);
+    blocked(await reload(change, interactive), gate);
+    assert.equal(request.mock.callCount(), before);
+    assert.equal(confirmations, 2);
+
+    writeFileSync(configPath, JSON.stringify({ ...blocking, enabled: false }));
+    blocked(await reload(change, interactive), /missing or unclear direct user authorization/);
+    writeFileSync(configPath, JSON.stringify(blocking));
+    respond = () => chat("RUN");
+    assert.equal(await reload(change, interactive), undefined);
+  });
 });
 
 function checker(t: TestContext, context: object = {}) {
