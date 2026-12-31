@@ -117,6 +117,105 @@ test("routes judge results and fails closed on an invalid or unavailable fallbac
   assert.deepEqual(paths, []);
 });
 
+test("chat effort is opt-in on the wire and keeps the token cap and exact verdict protocol", async (t) => {
+  const sent: { path: string; body: Record<string, unknown> }[] = [];
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    const path = new URL(url).pathname;
+    sent.push({ path, body: JSON.parse(String(init.body)) });
+    return Response.json(path === "/v1/systemone" ? answers(0.5) : reply("RUN\nnot a verdict"));
+  });
+  const cfg = { baseUrl: "http://127.0.0.1/v1", judge: { model: "jev" }, chat: { model: "haiku" } };
+  for (const options of [cfg, { ...cfg, chat: { ...cfg.chat, reasoningEffort: "low" } }]) {
+    assert.deepEqual(await decide(parseConfig(options, "/scratch"), key, action, []), {
+      decision: "error",
+      source: "chat",
+      failure: "invalid-verdict",
+    });
+  }
+  const [defaultJudge, defaultChat, lowJudge, lowChat] = sent;
+  assert.deepEqual(
+    sent.map(({ path }) => path),
+    ["/v1/systemone", "/v1/chat/completions", "/v1/systemone", "/v1/chat/completions"],
+  );
+  assert(defaultJudge && defaultChat && lowJudge && lowChat);
+  assert.deepEqual(lowJudge.body, defaultJudge.body);
+  assert.equal(Object.hasOwn(defaultJudge.body, "reasoning_effort"), false);
+  assert.equal(Object.hasOwn(defaultChat.body, "reasoning_effort"), false);
+  assert.equal(defaultChat.body.max_tokens, 3000);
+  assert.deepEqual(lowChat.body, { ...defaultChat.body, reasoning_effort: "low" });
+});
+
+test("normalizes reported usage before tracing, preserving zero and omitting missing or malformed counts", async (t) => {
+  const privateText = "private provider content";
+  const cfg = { baseUrl: "http://127.0.0.1/v1", chat: { model: "haiku", reasoningEffort: "low" } };
+  let output: Response;
+  t.mock.method(globalThis, "fetch", async () => output);
+  const usage = {
+    prompt_tokens: 250,
+    completion_tokens: 12,
+    prompt_tokens_details: { cached_tokens: 0, cache_creation_tokens: 24, text: privateText },
+    completion_tokens_details: { reasoning_tokens: 8 },
+    reasoning_content: privateText,
+  };
+  for (const level of ["decisions", "full", "off"]) {
+    output = Response.json({ ...reply("RUN"), usage });
+    const attempts: Attempt[] = [];
+    assert.deepEqual(await decide(parseConfig({ ...cfg, log: { level } }, "/scratch"), key, action, attempts), {
+      decision: "run",
+      source: "chat",
+    });
+    const [attempt] = attempts;
+    assert(attempt);
+    assert.equal(attempt.effort, "low");
+    assert.equal(typeof attempt.response === "string", level === "full");
+    assert.equal(Object.hasOwn(attempt, "request"), level === "full");
+    if (level === "off") assert.equal(attempt.usage, undefined);
+    else {
+      assert.deepEqual(attempt.usage, {
+        input_tokens: 250,
+        cache_read_tokens: 0,
+        cache_write_tokens: 24,
+        output_tokens: 12,
+        reasoning_tokens: 8,
+      });
+    }
+  }
+  output = Response.json({
+    ...reply("RUN", "length"),
+    usage: {
+      input_tokens: 100,
+      output_tokens: 0,
+      cache_creation_input_tokens: 0,
+      cache_read_input_tokens: "0",
+      reasoning_tokens: -1,
+      prompt_tokens: Number.MAX_SAFE_INTEGER + 1,
+      completion_tokens: 2.5,
+    },
+  });
+  const attempts: Attempt[] = [];
+  assert.deepEqual(await decide(parseConfig(cfg, "/scratch"), key, action, attempts), {
+    decision: "error",
+    source: "chat",
+    failure: "invalid-verdict",
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(attempts[0]?.usage)), {
+    input_tokens: 100,
+    cache_write_tokens: 0,
+    output_tokens: 0,
+  });
+
+  output = new Response(privateText, { status: 429 });
+  attempts.length = 0;
+  assert.deepEqual(await decide(parseConfig(cfg, "/scratch"), key, action, attempts), {
+    decision: "error",
+    source: "chat",
+    failure: "rate-limit",
+  });
+  assert.equal(attempts[0]?.error, "rate-limit");
+  assert.equal(attempts[0]?.usage, undefined);
+  assert.equal(attempts[0]?.response, undefined);
+});
+
 test("checks a web search for leaks only, and tells the checkers how to treat other read-only actions", async (t) => {
   let leak = 0;
   let others = 0.9;

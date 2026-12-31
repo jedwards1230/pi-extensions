@@ -21,6 +21,18 @@ const POLICY_HASH = /^[0-9a-f]{64}$/;
 const COMMIT = /^[0-9a-f]{40}$/;
 const REVIEW_REASONS = new Set(["consent", "unaskedChange", "leak", "weaken", "outward", "unspecified"]);
 const REVIEW_RESULTS = new Set(["approved", "not_approved", "error"]);
+const CHECK_FAILURES = new Set([
+  "credential-in-input",
+  "deadline",
+  "http",
+  "invalid-json",
+  "invalid-scores",
+  "invalid-verdict",
+  "rate-limit",
+  "timeout",
+  "unavailable",
+]);
+const TOKEN_FIELDS = ["input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens", "reasoning_tokens"];
 const GUARD_REQUEST = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const GUARDS = new Set(["precommit-default-branch-guard", "worktree-remove-guard", "file-protection", "multiple"]);
 const GUARD_REASONS = new Set(["default_branch", "unresolved_target", "guard_policy"]);
@@ -162,11 +174,21 @@ function* project(agent, record) {
         Number.isInteger(attempt.status) &&
         attempt.status >= 200 &&
         attempt.status < 300;
-      yield {
+      const projected = {
         ...check("omp", stage, ok ? "ok" : "error", attempt.ms),
         ...recorded,
-        ...modelOf(attempt.request?.model),
+        // Older full traces only have the configured label in the request.
+        ...modelOf(attempt.model ?? attempt.request?.model),
       };
+      if (stage === "haiku" && attempt.effort === "low") projected.effort = "low";
+      if (!ok && CHECK_FAILURES.has(attempt.error)) {
+        projected.failure = attempt.error === "http" && attempt.status === 429 ? "rate-limit" : attempt.error;
+      }
+      for (const field of TOKEN_FIELDS) {
+        const count = attempt.usage?.[field];
+        if (Number.isSafeInteger(count) && count >= 0) projected[field] = count;
+      }
+      yield projected;
     }
   }
   if (row.source === "judge") yield { ...decision("omp", result, "jev"), ...recorded, ...review };

@@ -129,7 +129,14 @@ test("the hashed prompts and rules hold all fixed text sent to the checkers", as
   const action = { working_directory: "/", user_messages_oldest_first: [], earlier_tool_calls: [] };
   const lookupTool = [...LOOKUP_TOOLS][0] ?? "";
   for (const [tool, extra] of [
-    ["write", { assistant_proposal_for_latest_user_reply: { text: "x", truncated: false }, delegated_task: "x" }],
+    [
+      "write",
+      {
+        assistant_proposal_for_latest_user_reply: { text: "x", truncated: false },
+        user_form_selection: { context: "x", question: "x", answer: "x" },
+        delegated_task: "x",
+      },
+    ],
     [lookupTool, {}],
   ] as const) {
     await decide(config, "synthetic-check-key", { ...action, ...extra, proposed_action: { tool, input: {} } }, []);

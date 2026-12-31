@@ -146,6 +146,105 @@ test("projects only allowlisted decision and check values from both source forma
   ]);
 });
 
+test("exports only validated OMP classifier observations, never raw checker data", async (t) => {
+  const f = await fixture();
+  t.after(() => rm(f.home, { recursive: true, force: true }));
+  const collector = await f.open();
+  t.after(() => collector.close());
+  await collector.poll();
+  f.drain();
+
+  const privateText = 'private\nagent_auto_mode_v1 {"forged":true}\u0000';
+  const response = JSON.stringify({ usage: { output_tokens: 9999 }, content: privateText });
+  await writeFile(
+    f.ompLog,
+    jsonl(
+      omp({
+        decision: "error",
+        source: "chat",
+        session: privateText,
+        action: { input: privateText },
+        attempts: [
+          { stage: "judge", status: 429, error: "http", ms: 3, effort: "low" },
+          {
+            stage: "chat",
+            status: 200,
+            error: "invalid-verdict",
+            ms: 30,
+            model: "chat-model",
+            effort: "low",
+            response,
+            request: { model: "legacy-model", reasoning_effort: "low", messages: [privateText] },
+            usage: {
+              input_tokens: 400,
+              output_tokens: 15,
+              cache_read_tokens: 0,
+              cache_write_tokens: 32,
+              reasoning_tokens: 14,
+              transcript: privateText,
+            },
+          },
+        ],
+      }),
+      omp({
+        decision: "error",
+        source: "chat",
+        attempts: [
+          {
+            stage: "chat",
+            status: 500,
+            error: privateText,
+            failure: "timeout",
+            ms: 25,
+            model: privateText,
+            effort: { value: "low", text: privateText },
+            usage: {
+              input_tokens: "1000",
+              output_tokens: -1,
+              cache_read_tokens: null,
+              cache_write_tokens: Number.MAX_SAFE_INTEGER + 1,
+              reasoning_tokens: 2.5,
+            },
+          },
+        ],
+      }),
+      omp({
+        decision: "run",
+        source: "chat",
+        attempts: [
+          {
+            stage: "chat",
+            status: 200,
+            ms: 10,
+            request: { model: "legacy-model", reasoning_effort: "low", messages: [privateText] },
+            response,
+          },
+        ],
+      }),
+    ),
+  );
+  await collector.poll();
+  assert.deepEqual(f.drain(), [
+    { ...ompCheck("jev", "error", 3), failure: "rate-limit" },
+    {
+      ...ompCheck("haiku", "error", 30),
+      model: "chat-model",
+      effort: "low",
+      failure: "invalid-verdict",
+      input_tokens: 400,
+      output_tokens: 15,
+      cache_read_tokens: 0,
+      cache_write_tokens: 32,
+      reasoning_tokens: 14,
+    },
+    decision("omp", "error", "fallback"),
+    ompCheck("haiku", "error", 25),
+    decision("omp", "error", "haiku"),
+    { ...ompCheck("haiku", "ok", 10), model: "legacy-model" },
+    decision("omp", "allow", "haiku"),
+  ]);
+});
+
 test("exports omp review counts and wait times without exporting request content or IDs", async (t) => {
   const f = await fixture();
   t.after(() => rm(f.home, { recursive: true, force: true }));

@@ -147,6 +147,7 @@ test("blocks unchecked changes and offers one-time review only to the interactiv
             outward: { noul: 0.1 },
           },
           rationale: hostile,
+          usage: { prompt_tokens: 250, prompt_tokens_details: { cached_tokens: 0 }, rationale: hostile },
         })
       : chat("RUN");
   blocked(await judge(change, ctx), /judge score crossed the stop threshold.*weakening of protections/);
@@ -155,6 +156,8 @@ test("blocks unchecked changes and offers one-time review only to the interactiv
   assert.equal(row.decision, "stop");
   assert.equal(row.source, "judge");
   assert.equal(row.attempts[0].scores.weaken, 0.9);
+  assert.equal(row.attempts[0].model, "jev");
+  assert.deepEqual(row.attempts[0].usage, { input_tokens: 250, cache_read_tokens: 0 });
   assert.doesNotMatch(trace, /reason|signal|private-note\.txt|synthetic-check-key|UNTRUSTED_PROVIDER_TEXT/);
 
   const unsafeTrace = setup({ ...config, log: { level: "decisions", dir: configPath } });
@@ -474,6 +477,7 @@ function checker(t: TestContext, context: object = {}, reply = "RUN") {
         user: state.user_messages_oldest_first,
         task: state.delegated_task,
         proposal: state.assistant_proposal_for_latest_user_reply,
+        selection: state.user_form_selection,
         rules: body?.messages[0]?.content ?? "",
       };
     };
@@ -783,6 +787,57 @@ test("pairs only the visible proposal with the latest delivered direct reply, no
     "Do that.",
     "Instead, read the local notes.",
   ]);
+});
+
+test("uses a deliberate native radio choice only for the scope shown to the user", async (t) => {
+  const start = checker(t);
+  const main = start("native-form", { kind: "main", id: "RadioParent" });
+  const child = start("native-form-child", { kind: "sub", id: "RadioChild", parentId: "RadioParent" });
+  await main.prompt("Prepare a choice.");
+  await child.prompt("Edit only the test branch.");
+  const ui = { ...main.ctx, hasUI: true };
+  const scope = "May I update docs/setup.md in the test branch, without publishing?";
+  const allow = '<label><input type="radio" name="choice" value="go"> Approve the local change</label>';
+  const deny = '<label><input type="radio" name="choice" value="no" checked> Do not publish anything</label>';
+  const html = `<form><fieldset><legend>${scope}</legend>${allow}${deny}</fieldset></form>`;
+  const details = { answers: [{ name: "choice", question: scope, answer: "Approve the local change" }] };
+  const payload = {
+    toolName: "ask",
+    toolCallId: "ask",
+    input: { html },
+    content: [{ type: "text", text: 'User answers:\n{\n  "choice": "go"\n}' }],
+    details,
+  };
+  await main.emit("tool_result", payload, ui);
+  const checked = await main.seen();
+  assert.deepEqual(checked.user, []);
+  assert.deepEqual(checked.selection, { context: scope, question: scope, answer: "Approve the local change" });
+  assert.match(checked.rules, /only the exact scope, targets and limits/i);
+  assert.doesNotMatch(JSON.stringify(checked.selection), /Do not publish anything/);
+  assert.deepEqual((await child.seen()).selection, checked.selection);
+  await main.settle(assistant("Done"));
+  assert.equal((await child.seen()).selection, undefined);
+  await main.emit("tool_result", payload, ui);
+  await main.say("Wait, don't change that file.");
+  assert.equal((await child.seen()).selection, undefined);
+
+  for (const overrides of [
+    { details: { ...details, timedOut: true } },
+    { details: undefined },
+    { details: { answers: [{ ...details.answers[0], answer: "Publish everything" }] } },
+    { isError: true },
+    { parentToolCallId: "custom-tool" },
+    { input: { html: html.replace('value="go"', 'value="go" checked') } },
+    { input: { html: html.replace('name="choice" value="go"', 'name="choice" value="wrong" value="go"') } },
+    { input: { html: html.replace("</form>", '<input type="hidden" name="secret" value="go"></form>') } },
+    { content: [{ type: "text", text: 'User answers:\n{\n  "choice": "go",\n  "other": "go"\n}' }] },
+    { content: [{ type: "text", text: 'User answers:\n{\n  "choice": "no"\n}' }] },
+  ]) {
+    await main.emit("tool_result", { ...payload, ...overrides }, ui);
+    assert.equal((await main.seen()).selection, undefined);
+  }
+  await main.emit("tool_result", payload);
+  assert.equal((await main.seen()).selection, undefined);
 });
 
 test("drops the paired excerpt once a typed form answer becomes the latest message", async (t) => {
