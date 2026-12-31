@@ -182,7 +182,7 @@ test("exports omp review counts and wait times without exporting request content
       review({ event: "not_approved", ms: 1.5 }),
     ),
   );
-  await writeFile(f.piLog, jsonl(review({ event: "requested" }).row));
+  await writeFile(f.piLog, jsonl(review({ event: "requested" })));
   await collector.poll();
   const projected = { runtime, kind: "review", agent: "omp", policy: "abcd1234" };
   const eligible = { review_mode: "ask", policy: "abcd1234" };
