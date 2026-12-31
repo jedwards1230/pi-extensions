@@ -38,13 +38,22 @@ function targets(tool: string, input: unknown): string[] | undefined {
     const path = fields(input, ["path", "content"])?.[0];
     return path === undefined ? undefined : [path];
   }
-  if (tool !== "edit") return;
-  const text = fields(input, ["input"])?.[0];
-  if (!text?.startsWith("@@:open ")) return;
+  if (tool !== "edit" || input === null || typeof input !== "object") return;
+  const args = input as Record<string, unknown>;
+  if (Object.keys(args).some((key) => key !== "input" && key !== "path" && key !== "paths")) return;
+  const text = args.input;
+  if (typeof text !== "string" || !text.startsWith("@@:open ")) return;
   const paths: string[] = [];
   for (const line of text.split(/\r?\n/)) {
     if (line.startsWith("@@:open ")) paths.push(line.slice("@@:open ".length));
     else if (line.startsWith("@@:") && !EDIT_HEADER.test(line)) return;
+  }
+  // omp 19.9.1 reports deduplicated targets alongside the patch. The patch
+  // still defines eligibility; metadata can only send a call to the checker.
+  if (Object.hasOwn(args, "path") && !paths.every((path) => path === args.path)) return;
+  if (Object.hasOwn(args, "paths")) {
+    const remaining = new Set(paths);
+    if (!Array.isArray(args.paths) || !args.paths.every((path) => remaining.delete(path)) || remaining.size) return;
   }
   return paths;
 }
