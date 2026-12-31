@@ -3,6 +3,7 @@ import { appendTrace } from "./audit.ts";
 import { type AutomodeConfig, configReader, readKey } from "./config.ts";
 import { type ActionState, type Attempt, decide, type Verdict } from "./decision.ts";
 import { hashOf } from "./policy.ts";
+import { reviewDetails } from "./review.ts";
 
 // Subsets of omp v19.8.6's extension context, session entries and message types (not upstream Pi's).
 interface Message {
@@ -475,10 +476,13 @@ export default function (omp: OmpExtension): void {
       if (cfg.onStop === "ask" && ctx.hasUI && ctx.agent.kind === "main") {
         let approved: boolean;
         try {
-          // Keep the existing review of the exact action separate from any checker explanation.
+          const category = verdict.source === "judge" ? verdict.signal : verdict.category;
+          const reason = category
+            ? `The checker flagged ${stopDetails[category].concern}.`
+            : "The checker did not specify a reason.";
           approved = await ctx.ui.confirm(
             "Auto mode stopped this action. Run it once?",
-            JSON.stringify(action.proposed_action, null, 2),
+            reviewDetails(action.proposed_action, reason),
           );
         } catch {
           return block("Auto mode could not complete one-time review. Tell the user the action was not approved.");
