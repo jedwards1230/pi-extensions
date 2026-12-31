@@ -38,6 +38,7 @@ export const DENY = "Deny";
  * The same question in the format of omp's own approval prompt, which RPC clients such as Paseo show with
  * Approve and Deny buttons. Those clients show only the text from `Command:` or `Path:` on, so `note` repeats
  * the rest. Undefined when the format can't show the whole action.
+ * No fences here: unlike `confirm`, omp's terminal and Paseo show this prompt as plain text, not Markdown.
  */
 export function nativeApproval(
   { tool, input }: ActionState["proposed_action"],
