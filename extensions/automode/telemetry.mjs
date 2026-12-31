@@ -18,6 +18,7 @@ const VERSION = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/;
 const VERSION_FIELDS = ["harness", "extension", "policy"];
 const MODEL = /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$/;
 const POLICY_HASH = /^[0-9a-f]{64}$/;
+const COMMIT = /^[0-9a-f]{40}$/;
 const REVIEW_REASONS = new Set(["consent", "unaskedChange", "leak", "weaken", "outward", "unspecified"]);
 const REVIEW_RESULTS = new Set(["approved", "not_approved", "error"]);
 const GUARD_REQUEST = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -51,8 +52,12 @@ const matching = (pattern, value) => typeof value === "string" && pattern.test(v
 const modelOf = (value) => (matching(MODEL, value) ? { model: value } : {});
 const duration = (ms) => Number.isFinite(ms) && ms >= 0 && ms <= MAX_MS;
 
-function policyOf(row) {
-  return matching(POLICY_HASH, row.policy) ? { policy: row.policy.slice(0, 8) } : {};
+// What omp recorded with the call. These replace the installed versions, which can be newer than a running session.
+function recordedVersions(row) {
+  return {
+    ...(matching(COMMIT, row.extension) ? { extension: row.extension.slice(0, 7) } : {}),
+    ...(matching(POLICY_HASH, row.policy) ? { policy: row.policy.slice(0, 8) } : {}),
+  };
 }
 
 function projectReview(row) {
@@ -61,7 +66,7 @@ function projectReview(row) {
   if (event === "requested") {
     if (ms !== undefined) return;
   } else if (!REVIEW_RESULTS.has(event) || !Number.isSafeInteger(ms) || ms < 0) return;
-  return { kind: "review", agent: "omp", reason, event, ...(ms === undefined ? {} : { ms }), ...policyOf(row) };
+  return { kind: "review", agent: "omp", reason, event, ...(ms === undefined ? {} : { ms }), ...recordedVersions(row) };
 }
 
 function projectGuard({ request, guard, reason, event, ms }) {
@@ -136,8 +141,7 @@ function* project(agent, record) {
             ? "error"
             : undefined;
   if (!result) return;
-  // omp records the hash of the rules each decision used, so it stays right across a config change.
-  const policy = policyOf(row);
+  const recorded = recordedVersions(row);
   const review = row.reviewMode === "ask" && outcome(result) ? { review_mode: "ask" } : {};
   const attempts = Array.isArray(row.attempts) ? row.attempts : [];
   let judge = false;
@@ -158,14 +162,18 @@ function* project(agent, record) {
         Number.isInteger(attempt.status) &&
         attempt.status >= 200 &&
         attempt.status < 300;
-      yield { ...check("omp", stage, ok ? "ok" : "error", attempt.ms), ...policy, ...modelOf(attempt.request?.model) };
+      yield {
+        ...check("omp", stage, ok ? "ok" : "error", attempt.ms),
+        ...recorded,
+        ...modelOf(attempt.request?.model),
+      };
     }
   }
-  if (row.source === "judge") yield { ...decision("omp", result, "jev"), ...policy, ...review };
+  if (row.source === "judge") yield { ...decision("omp", result, "jev"), ...recorded, ...review };
   else if (row.source === "chat") {
-    yield { ...decision("omp", result, judge ? "fallback" : "haiku"), ...policy, ...review };
+    yield { ...decision("omp", result, judge ? "fallback" : "haiku"), ...recorded, ...review };
   } else if (row.source === "local" || (row.source === undefined && result === "skip")) {
-    yield { ...decision("omp", result, "local"), ...policy };
+    yield { ...decision("omp", result, "local"), ...recorded };
   }
 }
 
