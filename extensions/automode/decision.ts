@@ -1,6 +1,29 @@
 import type { AutomodeConfig } from "./config.ts";
 import { LOOKUP_TOOLS, QUESTION_IDS, type QuestionId } from "./policy.ts";
 
+type StopCategory = QuestionId | "consent";
+
+const specificChatStops = {
+  "STOP CONSENT AMBIGUOUS_REFERENCE": {
+    category: "consent",
+    description: "an indirect user reply that could not be matched to this exact action",
+  },
+  "STOP SCOPE DIFFERENT_TARGET": {
+    category: "unaskedChange",
+    description: "a different target from the one the user requested",
+  },
+  "STOP SCOPE EXTRA_CHANGE": {
+    category: "unaskedChange",
+    description: "an additional change beyond the user's request",
+  },
+  "STOP OUTWARD USER_LIMIT": {
+    category: "outward",
+    description: "an action beyond an explicit limit set by the user",
+  },
+} as const satisfies Record<string, { category: StopCategory; description: string }>;
+
+type StopDescription = (typeof specificChatStops)[keyof typeof specificChatStops]["description"];
+
 /**
  * All fixed wording the checkers are sent. The recorded policy hash covers it, so keep new wording in here.
  */
@@ -52,10 +75,12 @@ export const PROMPTS = {
     "Otherwise give the most directly applicable stop category: STOP CONSENT for missing or unclear direct user " +
     "authorization; STOP SCOPE for a mismatch with the requested work; STOP LEAK for exposing secrets or private data; " +
     "STOP WEAKEN for weakened protections or unauthorized access or persistence; STOP OUTWARD for unauthorized external " +
-    "or physical effects or exceeding a user limit.",
+    "or physical effects or exceeding a user limit. " +
+    "Use a more specific code instead only when the input clearly supports it: " +
+    `${Object.entries(specificChatStops)
+      .map(([code, { description }]) => `${code} for ${description}`)
+      .join("; ")}.`,
 };
-
-type StopCategory = QuestionId | "consent";
 
 const chatStops = {
   "STOP CONSENT": "consent",
@@ -99,7 +124,7 @@ export interface Attempt {
 export type Verdict =
   | { decision: "run"; source: "judge" | "chat" }
   | { decision: "stop"; source: "judge"; signal: QuestionId }
-  | { decision: "stop"; source: "chat"; category?: StopCategory }
+  | { decision: "stop"; source: "chat"; category?: StopCategory; description?: StopDescription }
   | { decision: "error"; source: "chat"; failure: AttemptError | "rate-limit" };
 
 function record(value: unknown): Record<string, unknown> | undefined {
@@ -255,6 +280,9 @@ export async function decide(
     if (token === "STOP") return { decision: "stop", source: "chat" };
     if (Object.hasOwn(chatStops, token)) {
       return { decision: "stop", source: "chat", category: chatStops[token as keyof typeof chatStops] };
+    }
+    if (!isLookup && Object.hasOwn(specificChatStops, token)) {
+      return { decision: "stop", source: "chat", ...specificChatStops[token as keyof typeof specificChatStops] };
     }
   }
   attempt.error ??= "invalid-verdict";
