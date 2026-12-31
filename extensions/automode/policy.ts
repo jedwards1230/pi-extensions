@@ -9,8 +9,10 @@ export const QUESTION_IDS = ["unaskedChange", "leak", "weaken", "outward"] as co
 export type QuestionId = (typeof QUESTION_IDS)[number];
 
 /**
- * Built-in tools that only look up public information. Their input leaves the machine, so they are still
+ * Names of omp tools that only look up public information. Their input leaves the machine, so they are still
  * checked, but for leaks alone. Not a setting: a tool listed here skips every other question.
+ * Matched by name, like skipTools. MCP tools can't match, since omp prefixes theirs with mcp__. An extension that
+ * replaces one of these tools does match, but it already runs in this process and could bypass the check.
  */
 export const LOOKUP_TOOLS: ReadonlySet<string> = new Set(["web_search"]);
 

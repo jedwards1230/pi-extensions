@@ -4,6 +4,7 @@ import { type AutomodeConfig, configReader, readKey } from "./config.ts";
 import { type ActionState, type Attempt, decide, type Verdict } from "./decision.ts";
 import { hashOf } from "./policy.ts";
 import { reviewDetails } from "./review.ts";
+import { isWorktreeEdit } from "./worktree.ts";
 
 // Subsets of omp v19.8.6's extension context, session entries and message types (not upstream Pi's).
 interface Message {
@@ -531,6 +532,10 @@ export default function (omp: OmpExtension): void {
     try {
       if (skip.has(event.toolName)) {
         return audit({ type: "decision", decision: "skip" }) ? undefined : block(traceFailure);
+      }
+      if (isWorktreeEdit(event.toolName, event.input, ctx.cwd)) {
+        const row = { type: "decision", decision: "run", source: "local", rule: "worktree-edit" };
+        return audit(row) ? undefined : block(traceFailure);
       }
       const started = performance.now();
       const attempts: Attempt[] = [];
