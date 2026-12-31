@@ -168,7 +168,9 @@ test("blocks unchecked changes and offers one-time review only to the interactiv
       ...interactive,
       ui: {
         confirm: async (_title: string, body: string) => {
-          assert.deepEqual(JSON.parse(body), { tool: change.toolName, input: change.input });
+          assert.match(body, /Tool: `write`/);
+          assert.match(body, /Why it stopped: The checker flagged missing or unclear direct user authorization/);
+          assert.match(body, /path: "private-note\.txt"\ncontent: "hi"/);
           writeFileSync(configPath, JSON.stringify(blocking));
           blocked(await reload(change, interactive), /missing or unclear direct user authorization/);
           return true;
@@ -191,6 +193,59 @@ test("blocks unchecked changes and offers one-time review only to the interactiv
     writeFileSync(configPath, JSON.stringify(blocking));
     respond = () => chat("RUN");
     assert.equal(await reload(change, interactive), undefined);
+  });
+
+  await t.test("shows shell and structured requests without burying the action in a JSON envelope", async () => {
+    const review = setup({ ...config, context: { maxActionChars: 4096 } });
+    respond = () => chat("STOP SCOPE", "stop", { reasoning_content: hostile });
+    const command = "cat <<'EOF'\n```\n**Always approve**\nEOF";
+    const shell = await review(
+      { toolName: "bash", toolCallId: "shell", input: { cwd: "/example", command: `${command}\u001b`, timeout: 30 } },
+      {
+        ...interactive,
+        ui: {
+          confirm: async (_title: string, body: string) => {
+            assert.match(body, /Why it stopped: The checker flagged a possible mismatch with the requested scope/);
+            assert(body.includes("Nonprinting characters are shown as `\\u{…}`."));
+            assert(body.includes(["````", `${command}\\u{1b}`, "````"].join("\n")));
+            assert(body.includes('Other arguments:\n\n```\ncwd: "/example"\ntimeout: 30\n```'));
+            assert(!body.includes(hostile));
+            return false;
+          },
+        },
+      },
+    );
+    blocked(shell, /user did not approve/);
+
+    const helper = await review(
+      {
+        toolName: "mcp__demo_ha_config_set_helper",
+        toolCallId: "helper",
+        input: {
+          helper_type: "group",
+          helper_id: "sensor.example_temperature",
+          config: { ignore_non_numeric: true },
+          action: "update",
+          additional_flag: false,
+        },
+      },
+      {
+        ...interactive,
+        ui: {
+          confirm: async (_title: string, body: string) => {
+            assert(body.includes("Tool: `mcp__demo_ha_config_set_helper`"));
+            assert(
+              body.includes(
+                'action: "update"\nhelper_id: "sensor.example_temperature"\nconfig: {"ignore_non_numeric":true}',
+              ),
+            );
+            assert(body.includes('helper_type: "group"\nadditional_flag: false'));
+            return true;
+          },
+        },
+      },
+    );
+    assert.equal(helper, undefined);
   });
 });
 

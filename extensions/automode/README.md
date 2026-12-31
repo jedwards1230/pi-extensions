@@ -54,8 +54,10 @@ A chat stop distinguishes missing or unclear consent, a scope mismatch, data dis
 weakened protections, and an external or physical effect (including exceeding a user limit).
 A bare `STOP` still stops the action without a specific reason. A judge stop reports the highest
 risk signal, not a model explanation. Auto mode describes these stops and check failures using
-local text, without quoting checker output or tool arguments in the blocked tool result. Existing
-one-time review still shows the exact action. Explanations are not included in telemetry.
+local text, without quoting checker output or tool arguments in the blocked tool result.
+One-time review shows the reason first, then the shell command or the structured arguments.
+It still includes the complete action, including any additional arguments. Explanations
+are not included in telemetry.
 
 Text the user types into one of omp's `ask` forms in the main session counts as a direct message, under the
 same limits. omp does not mark which answers were typed, and the agent writes the form, so an answer counts only if
