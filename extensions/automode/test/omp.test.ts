@@ -30,7 +30,10 @@ test("blocks unchecked changes and offers one-time review only to the interactiv
   const setup = (settings: object) => {
     writeFileSync(configPath, JSON.stringify(settings));
     const handlers: Map<string, unknown> = new Map();
-    automode({ on: (event, handler) => void handlers.set(event, handler) });
+    automode({
+      on: (event, handler) => void handlers.set(event, handler),
+      appendEntry: () => assert.fail("a tool approval must not record a user-message marker"),
+    });
     const handler = handlers.get("tool_call");
     assert(typeof handler === "function");
     return handler;
@@ -249,6 +252,14 @@ test("blocks unchecked changes and offers one-time review only to the interactiv
   });
 });
 
+interface FixtureEntry {
+  type: string;
+  id: string;
+  message?: object;
+  customType?: string;
+  data?: unknown;
+}
+
 function checker(t: TestContext, context: object = {}) {
   const dir = mkdtempSync(join(tmpdir(), "omp-automode-context-"));
   const configPath = join(dir, "config.json");
@@ -279,17 +290,22 @@ function checker(t: TestContext, context: object = {}) {
   });
 
   // omp calls the factory again for every session, so each agent here gets its own handlers.
-  const start = (sessionId: string, agent: object) => {
+  const start = (sessionId: string, agent: object, history: readonly FixtureEntry[] = [], cwd = dir) => {
     const handlers: Map<string, unknown> = new Map();
-    automode({ on: (event, handler) => void handlers.set(event, handler) });
-    let leaf: { type: "message"; id: string; message: object } | undefined;
-    let leafSequence = 0;
+    const branch = [...history];
+    let leafSequence = branch.length;
+    automode({
+      on: (event, handler) => void handlers.set(event, handler),
+      appendEntry: (customType, data) => {
+        branch.push({ type: "custom", id: `entry-${++leafSequence}`, customType, data });
+      },
+    });
     const view = { idle: true, queued: false };
     const ctx = {
-      cwd: dir,
+      cwd,
       hasUI: false,
       agent,
-      sessionManager: { getSessionId: () => sessionId, getLeafEntry: () => leaf },
+      sessionManager: { getSessionId: () => sessionId, getLeafEntry: () => branch.at(-1), getBranch: () => branch },
       isIdle: () => view.idle,
       hasPendingMessages: () => view.queued,
       ui: {},
@@ -304,7 +320,7 @@ function checker(t: TestContext, context: object = {}) {
     const input = (text: string, source = "rpc") => emit("input", { text, source });
     const prompt = (text: string) => emit("before_agent_start", { reason: "prompt", prompt: text, systemPrompt: [] });
     const setLeaf = (message: object) => {
-      leaf = { type: "message", id: `entry-${++leafSequence}`, message };
+      branch.push({ type: "message", id: `entry-${++leafSequence}`, message });
     };
     const messageEnd = async (message: object) => {
       setLeaf(message);
@@ -341,10 +357,99 @@ function checker(t: TestContext, context: object = {}) {
         rules: body?.messages[0]?.content ?? "",
       };
     };
-    return { ctx, emit, input, prompt, deliver, say, answer, messageEnd, settle, setLeaf, seen, view };
+    return { ctx, emit, input, prompt, deliver, say, answer, messageEnd, settle, setLeaf, seen, view, branch };
   };
   return start;
 }
+
+test("resumes verified chat from the same branch without restoring a proposal or an approval", async (t) => {
+  const start = checker(t, { userMessages: 3 });
+  const agent = { kind: "main" };
+  const id = "same-conversation";
+  const original = start(id, agent);
+  await original.say("Inspect the scratch project.");
+  await original.say("Only update the named file.");
+  await original.answer(assistant("I can update notes.txt."));
+  await original.say("Do that.");
+  assert.equal((await original.seen()).proposal?.text, "I can update notes.txt.");
+
+  await original.input("Wait. Don't write any more files.", "rpc");
+  await original.prompt("Wait. Don't write any more files.");
+  await original.deliver("Wait. Don't write any more files.", {
+    content: [
+      { type: "text", text: "Wait. Don't write any more files." },
+      { type: "image", data: "not-user-instructions" },
+    ],
+  });
+  await original.emit("session_shutdown", {});
+
+  const resumed = start(id, agent, original.branch);
+  await resumed.emit("session_start", {});
+  assert.deepEqual((await resumed.seen()).user, [
+    "Only update the named file.",
+    "Do that.",
+    "Wait. Don't write any more files.",
+  ]);
+  assert.equal((await resumed.seen()).proposal, undefined);
+  await resumed.say("I reloaded the session.");
+  assert.deepEqual((await resumed.seen()).user, [
+    "Do that.",
+    "Wait. Don't write any more files.",
+    "I reloaded the session.",
+  ]);
+
+  const fork = start("different-session", agent, original.branch);
+  await fork.emit("session_start", {});
+  assert.deepEqual((await fork.seen()).user, []);
+  const moved = start(id, agent, original.branch, "/different-workspace");
+  await moved.emit("session_start", {});
+  assert.deepEqual((await moved.seen()).user, []);
+});
+
+test("resume does not infer authorization from unverified, altered, or reset history", async (t) => {
+  const start = checker(t, { assistantProposalChars: 0 });
+  const agent = { kind: "main" };
+  const id = "guarded-conversation";
+  const original = start(id, agent);
+  await original.say("Update notes.txt only.");
+  await original.answer(assistant("Done."));
+  const restore = async (history: readonly FixtureEntry[]) => {
+    const resumed = start(id, agent, history);
+    await resumed.emit("session_start", {});
+    return (await resumed.seen()).user;
+  };
+  assert.deepEqual(await restore(original.branch), ["Update notes.txt only."]);
+
+  // A marker can precede its message when omp saves message_end asynchronously.
+  const [message, marker, response] = original.branch;
+  assert(message && marker && response);
+  assert.deepEqual(await restore([marker, message, response]), ["Update notes.txt only."]);
+  assert.deepEqual(
+    await restore([
+      { ...message, message: { ...message.message, content: [{ type: "text", text: "Update any file." }] } },
+      marker,
+      response,
+    ]),
+    [],
+  );
+
+  await original.messageEnd({
+    role: "user",
+    timestamp: 100,
+    attribution: "user",
+    content: [{ type: "text", text: "Never write files again." }],
+  });
+  assert.deepEqual(await restore(original.branch), []);
+
+  const baseline = [message, marker, response];
+  for (const entry of [
+    { type: "reset_boundary", id: "reset" },
+    { type: "branch_summary", id: "branch-summary" },
+    { type: "message", id: "form", message: { role: "toolResult", toolName: "ask" } },
+  ]) {
+    assert.deepEqual(await restore([...baseline, entry]), []);
+  }
+});
 
 test("checks a subagent against the user's messages and treats its task as scope, not approval", async (t) => {
   const start = checker(t, { delegatedTaskChars: 20 });
