@@ -128,16 +128,26 @@ restart the collector after an upgrade. Records are labeled with the versions th
 with: an agent session that was already running during an upgrade is reported under the new version.
 
 Only lines prefixed `agent_auto_mode_v1 ` appear on stdout. The JSON that follows has `runtime`
-and one of the shapes below. With `--versions`, `decision` and `check` lines also have that agent's
+and one of the shapes below. With `--versions`, `decision`, `check`, and `review` lines also have that agent's
 `harness`, `extension` and `policy`. For omp, `policy` is instead the first 8 characters of the rules
 hash in the trace record, with or without `--versions`.
 
 | `kind`      | Other fields                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `heartbeat` | `read_errors`, a cumulative count of source read failures since the collector started. Emitted at startup and about once a minute. A heartbeat with zero errors does not imply that either agent is writing traces.                                                                                                                                                                                                                                                                     |
-| `decision`  | `agent`: `pi` or `omp`; `outcome`: `allow`, `block`, `skip`, or `error`; `route`: `local`, `classifier`, `jev`, `haiku`, or `fallback`. Pi's read-only and explicit local allows count as `allow`. In omp, `fallback` means the chat stage ran after the judge; `haiku` is chat-only. Routes name roles, not the configured model IDs. Human reviews are not exported, so a later override does not change the reported model verdict.                                                  |
+| `decision`  | `agent`: `pi` or `omp`; `outcome`: `allow`, `block`, `skip`, or `error`; `route`: `local`, `classifier`, `jev`, `haiku`, or `fallback`. Pi's read-only and explicit local allows count as `allow`. In omp, `fallback` means the chat stage ran after the judge; `haiku` is chat-only. Routes name roles, not the configured model IDs. A later one-time approval does not change the reported model verdict.                                                  |
 | `check`     | `agent`: `pi` or `omp`; `stage`: `pi-classifier`, `jev`, or `haiku`; `status`: `ok` or `error`; `ms`: finite duration between 0 and 120,000. Pi emits one combined check per classifier record, including all retries. A successful policy block is `ok`; a fail-closed classifier failure is `error`. omp emits one check for each recorded judge or chat attempt. `model`, the configured checker model, is present if the trace has it; omp records it only at the `full` log level. |
 | `version`   | `agent`, plus the `--versions` fields given for it. Emitted with each heartbeat.                                                                                                                                                                                                                                                                                                                                                                                                        |
+
+OMP `decision` events include `review_mode: "ask"` for successful classifier checks in interactive
+main sessions where a stop can trigger a prompt. Use these as the denominator for the prompt rate;
+skips, checker errors, headless sessions, and older traces are not eligible.
+
+OMP one-time reviews emit `kind: "review"`, `agent: "omp"`, and a fixed `reason`: `consent`,
+`unaskedChange`, `leak`, `weaken`, `outward`, or `unspecified`. `event: "requested"` records an
+attempt to open the prompt even if no answer follows. `approved`, `not_approved` (No or dismissal),
+and `error` (confirmation failed) carry integer elapsed `ms`. This does not show that a tool ran
+or that the classifier was wrong. Legacy review records without these fields are not exported.
 
 Separately, if the installed omp harness guards write `guard-*.jsonl` files into the omp log tree,
 the collector reports `kind: "guard_approval"` with `agent: "omp"` and no Auto Mode version labels.

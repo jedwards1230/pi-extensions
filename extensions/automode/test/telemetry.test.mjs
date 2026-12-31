@@ -146,6 +146,59 @@ test("projects only allowlisted decision and check values from both source forma
   ]);
 });
 
+test("exports omp review counts and wait times without exporting request content or IDs", async (t) => {
+  const f = await fixture();
+  t.after(() => rm(f.home, { recursive: true, force: true }));
+  const collector = await f.open();
+  t.after(() => collector.close());
+  await collector.poll();
+  f.drain();
+
+  const policy = "abcd1234".repeat(8);
+  const privateText = "secret-command-and-user-text";
+  const review = (fields) => ({
+    version: 1,
+    row: { type: "review", reason: "consent", policy, session: privateText, call: privateText, ...fields },
+  });
+  await writeFile(
+    f.ompLog,
+    jsonl(
+      omp({ decision: "run", source: "chat", reviewMode: "ask", policy }),
+      omp({ decision: "stop", source: "judge", reviewMode: "ask", policy }),
+      omp({ decision: "error", source: "chat", reviewMode: "ask" }),
+      omp({ decision: "skip", reviewMode: "ask" }),
+      omp({ decision: "run", source: "chat", reviewMode: privateText }),
+      review({ event: "requested", args: { input: privateText } }),
+      review({ event: "approved", ms: 160_000 }),
+      review({ event: "not_approved", reason: "unspecified", ms: 0 }),
+      review({ event: "error", reason: "weaken", ms: 12, error: privateText }),
+      review({ approved: true }),
+      review({ event: privateText }),
+      review({ event: "approved", reason: privateText, ms: 44 }),
+      review({ event: "requested", ms: 1 }),
+      review({ event: "approved" }),
+      review({ event: "approved", ms: -1 }),
+      review({ event: "error", ms: "12" }),
+      review({ event: "not_approved", ms: 1.5 }),
+    ),
+  );
+  await writeFile(f.piLog, jsonl(review({ event: "requested" }).row));
+  await collector.poll();
+  const projected = { runtime, kind: "review", agent: "omp", policy: "abcd1234" };
+  const eligible = { review_mode: "ask", policy: "abcd1234" };
+  assert.deepEqual(f.drain(), [
+    { ...decision("omp", "allow", "haiku"), ...eligible },
+    { ...decision("omp", "block", "jev"), ...eligible },
+    decision("omp", "error", "haiku"),
+    decision("omp", "skip", "local"),
+    decision("omp", "allow", "haiku"),
+    { ...projected, reason: "consent", event: "requested" },
+    { ...projected, reason: "consent", event: "approved", ms: 160_000 },
+    { ...projected, reason: "unspecified", event: "not_approved", ms: 0 },
+    { ...projected, reason: "weaken", event: "error", ms: 12 },
+  ]);
+});
+
 test("exports only bounded omp harness guard approval events from the omp source", async (t) => {
   const f = await fixture();
   t.after(() => rm(f.home, { recursive: true, force: true }));

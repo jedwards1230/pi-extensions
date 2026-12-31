@@ -198,6 +198,71 @@ test("blocks unchecked changes and offers one-time review only to the interactiv
     assert.equal(await reload(change, interactive), undefined);
   });
 
+  await t.test("counts requested reviews independently of their resolution", async () => {
+    const logDir = join(dir, "review-traces");
+    const settings = { ...config, log: { level: "decisions", dir: logDir } };
+    const review = setup(settings);
+    const rows = () =>
+      readFileSync(join(logDir, readdirSync(logDir)[0] ?? ""), "utf8")
+        .trimEnd()
+        .split("\n")
+        .map((line) => JSON.parse(line).row);
+    const attempt = (confirm: () => Promise<boolean>) => review(change, { ...interactive, ui: { confirm } });
+    const unexpected = async () => assert.fail("this call must not open a review");
+
+    respond = () => chat("RUN");
+    assert.equal(await attempt(unexpected), undefined);
+
+    respond = () => chat("STOP CONSENT");
+    assert.equal(
+      await attempt(async () => {
+        assert.equal(rows().at(-1).event, "requested");
+        return true;
+      }),
+      undefined,
+    );
+    respond = () => chat("STOP");
+    blocked(await attempt(async () => false), /user did not approve/);
+    respond = () => chat("STOP WEAKEN");
+    blocked(
+      await attempt(async () => {
+        throw new Error(hostile);
+      }),
+      /could not complete one-time review/,
+    );
+    blocked(await review(change, ctx), /weakening of protections/);
+    blocked(await review(change, { ...interactive, agent: { kind: "sub" } }), /weakening of protections/);
+    writeFileSync(configPath, JSON.stringify({ ...settings, onStop: "block" }));
+    blocked(await attempt(unexpected), /weakening of protections/);
+    writeFileSync(configPath, JSON.stringify(settings));
+    respond = () => new Response(hostile, { status: 503 });
+    blocked(await attempt(unexpected), /HTTP error/);
+    assert.equal(await review({ ...change, toolName: "read" }, interactive), undefined);
+
+    const entries = rows();
+    assert.deepEqual(
+      entries.filter((r) => r.reviewMode === "ask").map((r) => r.decision),
+      ["run", "stop", "stop", "stop"],
+    );
+    const reviews = entries.filter((r) => r.type === "review");
+    assert.deepEqual(
+      reviews.map((r) => [r.event, r.reason]),
+      [
+        ["requested", "consent"],
+        ["approved", "consent"],
+        ["requested", "unspecified"],
+        ["not_approved", "unspecified"],
+        ["requested", "weaken"],
+        ["error", "weaken"],
+      ],
+    );
+    for (const { event, ms } of reviews) {
+      if (event === "requested") assert.equal(ms, undefined);
+      else assert(Number.isSafeInteger(ms) && ms >= 0);
+    }
+    assert.doesNotMatch(JSON.stringify(entries), /private-note\.txt|UNTRUSTED_PROVIDER_TEXT/);
+  });
+
   await t.test("shows shell and structured requests without burying the action in a JSON envelope", async () => {
     const review = setup({ ...config, context: { maxActionChars: 4096 } });
     respond = () => chat("STOP SCOPE", "stop", { reasoning_content: hostile });
