@@ -296,16 +296,27 @@ const checkerFailures: Record<Extract<Verdict, { decision: "error" }>["failure"]
     "The checker could not be reached or the response could not be read. Tell the operator to check availability.",
 };
 
-function stopReason(verdict: Extract<Verdict, { decision: "stop" }>): string {
-  if (verdict.source === "judge") {
-    const { concern, next } = stopDetails[verdict.signal];
-    return `The judge score crossed the stop threshold and flagged ${concern}. ${next}`;
+function stopReason(
+  verdict: Extract<Verdict, { decision: "stop" }>,
+  hasUserMessages: boolean,
+  canReview: boolean,
+): string {
+  const category = verdict.source === "judge" ? verdict.signal : verdict.category;
+  if (category === undefined) {
+    const reason = "The chat checker did not specify a reason.";
+    return canReview ? reason : `${reason} Review the action against the user's request before proceeding.`;
   }
-  if (verdict.category === undefined) {
-    return "The checker did not specify a reason. Review the action against the user's request before proceeding.";
-  }
-  const { concern, next } = stopDetails[verdict.category];
-  return `The checker flagged ${concern}. ${next}`;
+
+  const { concern, next } = stopDetails[category];
+  const reason =
+    verdict.source === "judge"
+      ? `The judge score crossed the stop threshold and flagged ${concern}.`
+      : `The chat checker flagged ${hasUserMessages ? (verdict.description ?? concern) : concern}.`;
+  const missingContext =
+    !hasUserMessages && (category === "consent" || category === "unaskedChange" || category === "outward")
+      ? " No verified user message was available to the checker."
+      : "";
+  return `${reason}${missingContext}${canReview ? "" : ` ${next}`}`;
 }
 
 const extension = releaseCommit(import.meta.url);
@@ -591,11 +602,9 @@ export default function (omp: OmpExtension): void {
       if (verdict.decision === "error") {
         return block(`Auto mode could not check this action. ${checkerFailures[verdict.failure]}`);
       }
+      const reason = stopReason(verdict, action.user_messages_oldest_first.length > 0, canReview);
       if (canReview) {
         const category = verdict.source === "judge" ? verdict.signal : verdict.category;
-        const reason = category
-          ? `The checker flagged ${stopDetails[category].concern}.`
-          : "The checker did not specify a reason.";
         const native = nativeApproval(action.proposed_action, reason);
         const review = { type: "review", reason: category ?? "unspecified" };
         if (!audit({ ...review, event: "requested" })) return block(traceFailure);
@@ -620,7 +629,7 @@ export default function (omp: OmpExtension): void {
         if (approved) return;
         return block("Auto mode stopped this action. The user did not approve it in one-time review.");
       }
-      return block(`Auto mode stopped this action. ${stopReason(verdict)}`);
+      return block(`Auto mode stopped this action. ${reason}`);
     } catch {
       return block("Auto mode could not safely check this action. Tell the operator the check did not complete.");
     }

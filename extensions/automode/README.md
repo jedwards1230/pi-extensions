@@ -83,18 +83,22 @@ One such file sends the whole call to the check. If omp reports edit targets sep
 the patch too. The trace records `rule: "worktree-edit"`. This isn't a setting.
 
 A chat stop distinguishes missing or unclear consent, a scope mismatch, data disclosure,
-weakened protections, and an external or physical effect (including exceeding a user limit).
-A bare `STOP` still stops the action without a specific reason. A judge stop reports the highest
-risk signal, not a model explanation. Auto mode describes these stops and check failures using
-local text, without quoting checker output or tool arguments in the blocked tool result.
+weakened protections, and an external or physical effect. Its category can include a fixed detail:
+an indirect reply that doesn't match the action, a different target, an extra change, or an explicit
+user limit. Unknown or incomplete replies fail closed, without offering one-time approval.
+If no verified user message reached the checker, consent, scope and external-effect stops say
+so instead of claiming one of those details. A bare `STOP` still stops without a specific reason.
+A judge stop names the highest-scoring risk, not a model explanation. Both review and blocked
+results use fixed local wording, without quoting checker output or echoing tool arguments in
+blocked results.
 One-time review shows the reason first, then the shell command or the structured arguments.
 It still includes the complete action, including any additional arguments. Explanations
 are not included in telemetry.
 
 For `bash` and `write` calls, the review uses the format of omp's own tool approval prompt, so RPC clients
 that recognize it, such as Paseo, show Approve and Deny buttons. Those clients leave out the reason and any
-additional arguments, so a notification just before the prompt lists them. Other tools, and calls that format
-can't show in full, get a Yes or No question.
+additional arguments, so a notification just before the prompt names the tool and lists those details.
+Other tools, and calls that format can't show in full, get a Yes or No question.
 
 Text the user types into one of omp's `ask` forms in the main session counts as a direct message, under the
 same limits. omp does not mark which answers were typed, and the agent writes the form, so an answer counts only if

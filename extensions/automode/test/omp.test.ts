@@ -181,10 +181,12 @@ test("blocks unchecked changes and offers one-time review only to the interactiv
     const reviewed = await reload(change, {
       ...interactive,
       ui: approval(async (title) => {
-        const reason = "The checker flagged missing or unclear direct user authorization.";
+        const reason =
+          "The chat checker flagged missing or unclear direct user authorization. " +
+          "No verified user message was available to the checker.";
         assert.equal(
           title,
-          `Allow tool: write\nReason: Auto mode stopped this action. ${reason}\nPath: private-note.txt\nContent:\nhi`,
+          `Allow tool: write\nReason: Auto mode stopped this write call. ${reason}\nPath: private-note.txt\nContent:\nhi`,
         );
         writeFileSync(configPath, JSON.stringify(blocking));
         blocked(await reload(change, interactive), /missing or unclear direct user authorization/);
@@ -284,7 +286,8 @@ test("blocks unchecked changes and offers one-time review only to the interactiv
         ...interactive,
         ui: approval(async (title, note) => {
           const facts = [
-            "Reason: Auto mode stopped this action. The checker flagged a possible mismatch with the requested scope.",
+            "Reason: Auto mode stopped this bash call. The chat checker flagged a possible mismatch with the requested scope. " +
+              "No verified user message was available to the checker.",
             'Other arguments: cwd: "/example", timeout: 30',
             "Note: Nonprinting characters are shown as `\\u{…}`.",
           ].join("\n");
@@ -315,7 +318,7 @@ test("blocks unchecked changes and offers one-time review only to the interactiv
         undefined,
       );
       assert(asked.includes(shown), asked);
-      assert.match(asked, /Why it stopped: The checker flagged a possible mismatch/);
+      assert.match(asked, /Why it stopped: The chat checker flagged a possible mismatch/);
     }
 
     const dismissed = { notify: () => {}, select: async () => undefined };
@@ -376,7 +379,7 @@ interface FixtureEntry {
   data?: unknown;
 }
 
-function checker(t: TestContext, context: object = {}) {
+function checker(t: TestContext, context: object = {}, reply = "RUN") {
   const dir = mkdtempSync(join(tmpdir(), "omp-automode-context-"));
   const configPath = join(dir, "config.json");
   const saved = { config: process.env.PI_AUTOMODE_CONFIG, key: process.env.PI_AUTOMODE_TEST_KEY };
@@ -396,13 +399,14 @@ function checker(t: TestContext, context: object = {}) {
       apiKeyEnv: "PI_AUTOMODE_TEST_KEY",
       chat: { model: "chat" },
       context,
+      onStop: "ask",
       log: { level: "off" },
     }),
   );
   const sent: { messages: { content: string }[] }[] = [];
   t.mock.method(globalThis, "fetch", async (_url: string, init: { body: string }) => {
     sent.push(JSON.parse(init.body));
-    return Response.json({ choices: [{ finish_reason: "stop", message: { content: "RUN" } }] });
+    return Response.json({ choices: [{ finish_reason: "stop", message: { content: reply } }] });
   });
 
   // omp calls the factory again for every session, so each agent here gets its own handlers.
@@ -477,6 +481,38 @@ function checker(t: TestContext, context: object = {}) {
   };
   return start;
 }
+
+test("distinguishes a specific scope stop from missing user context without echoing the action", async (t) => {
+  const start = checker(t, {}, "STOP SCOPE DIFFERENT_TARGET");
+  const session = start("scope-review", { kind: "main" });
+  const call = { toolName: "bash", toolCallId: "bash", input: { command: "touch other.txt" } };
+  const withoutContext = await session.emit("tool_call", call);
+  assert.equal(withoutContext.block, true);
+  assert.match(withoutContext.reason, /No verified user message was available/);
+  assert.doesNotMatch(withoutContext.reason, /different target|other\.txt/);
+
+  await session.say("Update requested.txt only.");
+  const headless = await session.emit("tool_call", call);
+  assert.equal(headless.block, true);
+  assert.match(headless.reason, /flagged a different target.*Check the proposed changes/);
+  assert.doesNotMatch(headless.reason, /No verified user message|other\.txt|requested\.txt/);
+
+  let notified = false;
+  const rejected = await session.emit("tool_call", call, {
+    ...session.ctx,
+    hasUI: true,
+    ui: approval(async (title, note) => {
+      assert.match(note, /stopped this bash call.*flagged a different target/);
+      assert.doesNotMatch(note, /other\.txt|requested\.txt/);
+      assert.match(title, /Command: touch other\.txt/);
+      notified = true;
+      return false;
+    }),
+  });
+  assert.equal(notified, true);
+  assert.equal(rejected.block, true);
+  assert.match(rejected.reason, /user did not approve/);
+});
 
 test("resumes verified chat from the same branch without restoring a proposal or an approval", async (t) => {
   const start = checker(t, { userMessages: 3 });

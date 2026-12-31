@@ -66,7 +66,7 @@ export function nativeApproval(
   const visible = showNonprinting(shown);
   // One line each, so that an argument can't pass for the start of the action.
   const facts = [
-    `Reason: Auto mode stopped this action. ${reason}`,
+    `Reason: Auto mode stopped this ${tool} call. ${reason}`,
     ...(extra.length ? [`Other arguments: ${showNonprinting(extra.join(", "))}`] : []),
     ...(visible === shown ? [] : [`Note: ${escapeNote}`]),
   ];

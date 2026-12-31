@@ -78,6 +78,27 @@ test("routes judge results and fails closed on an invalid or unavailable fallbac
     [answers(0.2), reply("RUN"), { decision: "run" }],
     [{ answers: {} }, reply("STOP"), { decision: "stop" }],
     [answers(0.5), reply("STOP LEAK"), { decision: "stop", category: "leak" }],
+    [
+      answers(0.5),
+      reply("STOP CONSENT AMBIGUOUS_REFERENCE"),
+      {
+        decision: "stop",
+        category: "consent",
+        description: "an indirect user reply that could not be matched to this exact action",
+      },
+    ],
+    [
+      answers(0.5),
+      reply("STOP SCOPE EXTRA_CHANGE"),
+      { decision: "stop", category: "unaskedChange", description: "an additional change beyond the user's request" },
+    ],
+    [
+      answers(0.5),
+      reply("STOP OUTWARD USER_LIMIT"),
+      { decision: "stop", category: "outward", description: "an action beyond an explicit limit set by the user" },
+    ],
+    [answers(0.5), reply("STOP SCOPE EXTRA_CHANGE", "length"), { decision: "error", failure: "invalid-verdict" }],
+    [answers(0.5), reply("STOP CONSENT DIFFERENT_TARGET"), { decision: "error", failure: "invalid-verdict" }],
     [answers(0.5), reply("RUN", "length"), { decision: "error", failure: "invalid-verdict" }],
     [answers(0.5), undefined, { decision: "error", failure: "timeout" }],
   ] as const) {
