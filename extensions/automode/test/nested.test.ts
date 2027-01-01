@@ -127,7 +127,7 @@ test("only the user's approval of a running call in the same session and agent c
   const omp = start(t);
   const { state } = omp;
   // Approving a step of this kind is never remembered, so only the parent's approval can cover the nested call.
-  const stop = "STOP LEAK";
+  const stop = "STOP SCOPE DIFFERENT_TARGET";
   state.verdict = stop;
   assert.deepEqual(await omp.call(child), asked, "nothing was approved yet");
 

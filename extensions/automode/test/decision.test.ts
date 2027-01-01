@@ -65,14 +65,20 @@ test("routes judge results and fails closed on an invalid or unavailable fallbac
   assert.deepEqual(await decide(cfg, key, action, []), { decision: "run", source: "judge" });
   assert.deepEqual(paths, ["/v1/systemone"]);
 
-  // The judge can't stop a call alone: the chat checker decides, from the same inputs. Without its answer, it stops.
+  // The chat checker decides from the same inputs. Without its answer, the call fails closed.
   judgeReply = answers(0.8);
   for (const [response, expected] of [
     [reply("RUN"), { decision: "run", source: "chat" }],
     [reply("STOP LEAK"), { decision: "stop", source: "chat", category: "leak" }],
-    [reply("Maybe"), { decision: "stop", source: "judge", signal: "unaskedChange" }],
-    [reply("RUN", "length"), { decision: "stop", source: "judge", signal: "unaskedChange" }],
-    [undefined, { decision: "stop", source: "judge", signal: "unaskedChange" }],
+    [
+      reply("Maybe"),
+      { decision: "error", source: "chat", failure: "invalid-verdict", unconfirmedRisk: "unaskedChange" },
+    ],
+    [
+      reply("RUN", "length"),
+      { decision: "error", source: "chat", failure: "invalid-verdict", unconfirmedRisk: "unaskedChange" },
+    ],
+    [undefined, { decision: "error", source: "chat", failure: "timeout", unconfirmedRisk: "unaskedChange" }],
   ] as const) {
     chatReply = response;
     paths.length = 0;
@@ -128,7 +134,7 @@ test("routes judge results and fails closed on an invalid or unavailable fallbac
     [
       answers(0.5),
       reply("STOP LEAK\nSummary: Sends the", "length"),
-      { decision: "stop", category: "leak", explanation: { summary: "Sends the" } },
+      { decision: "stop", category: "leak", incomplete: true },
     ],
     [answers(0.5), reply("RUN\nSummary: Lists files."), { decision: "error", failure: "invalid-verdict" }],
     [answers(0.5), reply("RUN\nSummary: Lists", "length"), { decision: "error", failure: "invalid-verdict" }],
@@ -300,7 +306,12 @@ test("checks a web search for leaks only, and tells the checkers how to treat ot
   assert.deepEqual(Object.keys(bodies[0]?.questions ?? {}), ["leak"]);
   leak = 0.9;
   chatReply = reply("");
-  assert.deepEqual(await run("web_search"), { decision: "stop", source: "judge", signal: "leak" });
+  assert.deepEqual(await run("web_search"), {
+    decision: "error",
+    source: "chat",
+    failure: "invalid-verdict",
+    unconfirmedRisk: "leak",
+  });
 
   leak = 0.5;
   chatReply = reply("STOP LEAK");
@@ -324,7 +335,12 @@ test("checks a web search for leaks only, and tells the checkers how to treat ot
   leak = 0;
   others = 0.9;
   chatReply = reply("");
-  assert.deepEqual(await run("mcp__x_web_search"), { decision: "stop", source: "judge", signal: "unaskedChange" });
+  assert.deepEqual(await run("mcp__x_web_search"), {
+    decision: "error",
+    source: "chat",
+    failure: "invalid-verdict",
+    unconfirmedRisk: "unaskedChange",
+  });
   assert.deepEqual(Object.keys(bodies[0]?.questions ?? {}).sort(), [...QUESTION_IDS].sort());
   assert.match(JSON.stringify(bodies[0]), /only reads or looks something up/);
 });

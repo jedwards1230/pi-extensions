@@ -1,7 +1,6 @@
 /**
- * Recognizes edits that need no check: ordinary files in a linked git worktree that is on a working branch.
- * They are isolated from the main checkout and reviewable in a diff. Anything uncertain is not recognized,
- * so it gets the normal check.
+ * Recognizes edits to ordinary files in a linked git worktree on a working branch.
+ * The checker can use this fact; it does not bypass the check or authorize the edit.
  */
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";

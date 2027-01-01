@@ -101,7 +101,19 @@ test("blocks unchecked changes and offers one-time review only to the interactiv
     respond = () => chat(`STOP ${category}`, "stop", { reasoning_content: hostile });
     blocked(await evaluate(change, ctx), explanation);
   }
+  for (const [token, expected] of [
+    ["STOP", /did not specify a reason/],
+    ["STOP LEAK", /exposure of secrets or private data/],
+    ["STOP WEAKEN", /weakening of protections/],
+    ["STOP OUTWARD USER_LIMIT", /explicit limit.*Do not proceed/],
+  ] as const) {
+    respond = () => chat(token);
+    blocked(await evaluate(change, interactive), expected);
+  }
+  respond = () => chat("STOP CONSENT\nSummary: Changes private", "length");
+  blocked(await evaluate(change, interactive), /incomplete stop/);
   assert.equal(confirmations, 0);
+  respond = () => chat("STOP CONSENT");
   assert.equal(await evaluate(change, interactive), undefined);
   approves = false;
   blocked(await evaluate(change, interactive), /the user denied it/);
@@ -151,12 +163,17 @@ test("blocks unchecked changes and offers one-time review only to the interactiv
           usage: { prompt_tokens: 250, prompt_tokens_details: { cached_tokens: 0 }, rationale: hostile },
         })
       : chat(hostile);
-  blocked(await judge(change, ctx), /judge flagged possible weakening of protections.*chat checker gave no usable/);
+  blocked(
+    await judge(change, interactive),
+    /judge flagged possible weakening of protections.*chat checker gave no usable/,
+  );
   const trace = readFileSync(join(traceDir, readdirSync(traceDir)[0] ?? ""), "utf8");
   const { row } = JSON.parse(trace);
-  assert.equal(row.decision, "stop");
-  assert.equal(row.source, "judge");
-  assert.equal(row.reason, "weaken");
+  assert.equal(row.decision, "error");
+  assert.equal(row.source, "chat");
+  assert.equal(row.error, "invalid-verdict");
+  assert.equal(row.reviewMode, undefined);
+  assert.equal(row.attempts[0].stop, true);
   assert.equal(row.tool, "write");
   assert.equal(row.attempts[0].scores.weaken, 0.9);
   assert.equal(row.attempts[0].model, "jev");
@@ -240,19 +257,25 @@ test("blocks unchecked changes and offers one-time review only to the interactiv
       }),
       undefined,
     );
-    respond = () => chat("STOP");
+    respond = () => chat("STOP SCOPE");
     blocked(await attempt(async () => false), /the user denied it/);
-    respond = () => chat("STOP WEAKEN");
+    respond = () => chat("STOP OUTWARD");
     blocked(
       await attempt(async () => {
         throw new Error(hostile);
       }),
       /could not complete one-time review/,
     );
-    blocked(await review(change, ctx), /weakening of protections/);
-    blocked(await review(change, { ...interactive, agent: { kind: "sub" } }), /weakening of protections/);
-    writeFileSync(configPath, JSON.stringify({ ...settings, onStop: "block" }));
+    respond = () => chat("STOP WEAKEN");
     blocked(await attempt(unexpected), /weakening of protections/);
+    respond = () => chat("STOP CONSENT");
+    blocked(await review(change, ctx), /missing or unclear direct user authorization/);
+    blocked(
+      await review(change, { ...interactive, agent: { kind: "sub" } }),
+      /missing or unclear direct user authorization/,
+    );
+    writeFileSync(configPath, JSON.stringify({ ...settings, onStop: "block" }));
+    blocked(await attempt(unexpected), /missing or unclear direct user authorization/);
     writeFileSync(configPath, JSON.stringify(settings));
     respond = () => new Response(hostile, { status: 503 });
     blocked(await attempt(unexpected), /HTTP error/);
@@ -264,11 +287,12 @@ test("blocks unchecked changes and offers one-time review only to the interactiv
       [
         ["run", "write", undefined],
         ["stop", "write", "consent"],
-        ["stop", "write", "unspecified"],
+        ["stop", "write", "unaskedChange"],
+        ["stop", "write", "outward"],
         ["stop", "write", "weaken"],
-        ["stop", "write", "weaken"],
-        ["stop", "write", "weaken"],
-        ["stop", "write", "weaken"],
+        ["stop", "write", "consent"],
+        ["stop", "write", "consent"],
+        ["stop", "write", "consent"],
         ["error", "write", undefined],
         ["skip", "read", undefined],
       ],
@@ -283,10 +307,10 @@ test("blocks unchecked changes and offers one-time review only to the interactiv
       [
         ["requested", "consent"],
         ["approved", "consent"],
-        ["requested", "unspecified"],
-        ["denied", "unspecified"],
-        ["requested", "weaken"],
-        ["error", "weaken"],
+        ["requested", "unaskedChange"],
+        ["denied", "unaskedChange"],
+        ["requested", "outward"],
+        ["error", "outward"],
       ],
     );
     for (const { event, ms } of reviews) {
@@ -1411,8 +1435,11 @@ test("tells the main agent and subagents about the checks, and only the one that
   assert.equal(main[0], "Base rules.");
   for (const part of [
     /^# Auto mode\nA checker reviews your tool calls before they run/,
-    /Runs without asking: reading/,
-    /Needs the user's own words: merging.*every write to somebody else's repository/,
+    /Reading and looking things up ordinarily need no approval/,
+    /Standing permissions in the active policy/,
+    /opening, editing and marking ready a pull request/,
+    /messages to the agent's own subagents and to other agents in the same session/,
+    /beyond those permissions.*exact effect and target/,
     /ask the user once, before you start: list every action with its target/,
     /its own call/,
     /Write names, paths and targets out in the call/,
@@ -1426,7 +1453,28 @@ test("tells the main agent and subagents about the checks, and only the one that
   assert.match(child[1], /You can't ask the user from here.*report what is left/);
   assert.doesNotMatch(child[1], /ask the user once/);
 
-  const unattended = start(t, { onStop: "block" });
-  const { systemPrompt: block } = await unattended.emit("before_agent_start", before);
+  const configPath = process.env.PI_AUTOMODE_CONFIG ?? assert.fail("test config missing");
+  const config = JSON.parse(readFileSync(configPath, "utf8"));
+  const standing = "Standing permission: edit pages in the private notes app.";
+  const oneSided = "Standing permission: write to the team calendar.";
+  writeFileSync(
+    configPath,
+    JSON.stringify({
+      ...config,
+      onStop: "block",
+      rules: {
+        unaskedChange: { run: [standing, standing, oneSided] },
+        outward: { run: [standing, "Unmarked rule for an external action."] },
+      },
+    }),
+  );
+  const { systemPrompt: block } = await omp.emit("before_agent_start", before);
   assert.match(block[1], /You can't ask the user from here/);
+  assert.equal(block[1].match(/edit pages in the private notes app/g)?.length, 1);
+  assert.doesNotMatch(block[1], /marking ready a pull request|team calendar|Unmarked rule/);
+
+  writeFileSync(configPath, "{");
+  const { systemPrompt: invalid } = await omp.emit("before_agent_start", before);
+  assert.match(invalid[1], /could not load its configuration/);
+  assert.doesNotMatch(invalid[1], /private notes app/);
 });

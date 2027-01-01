@@ -136,6 +136,7 @@ test("the hashed prompts and rules hold all fixed text sent to the checkers", as
         user_form_selection: { context: "x", question: "x", answer: "x" },
         delegated_task: "x",
         automatic_notice: "x",
+        ordinary_worktree_edit: true,
       },
     ],
     [lookupTool, {}],
@@ -147,6 +148,10 @@ test("the hashed prompts and rules hold all fixed text sent to the checkers", as
 
   const { questions, ...guidance } = PROMPTS;
   const known = [...Object.values(questions), ...Object.values(guidance)];
-  for (const text of known) assert(sent.some((message) => message.includes(text)));
+  for (const text of known)
+    assert(
+      sent.some((message) => message.includes(text)),
+      text,
+    );
   for (const message of sent) assert.equal(known.reduce((rest, text) => rest.replace(text, ""), message).trim(), "");
 });
