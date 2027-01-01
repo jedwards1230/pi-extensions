@@ -37,7 +37,7 @@ interface Script {
 }
 
 /** Splits shell text into commands. It understands quotes, heredocs and separators, and nothing beyond that. */
-function readShell(text: string): Script {
+export function readShell(text: string): Script {
   const steps: string[][] = [[]];
   const heredocs: { end: string; literal: boolean }[] = [];
   let word: string | undefined;

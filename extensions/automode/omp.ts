@@ -1,9 +1,19 @@
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { appendTrace, releaseCommit } from "./audit.ts";
 import { type AutomodeConfig, configReader, readKey } from "./config.ts";
-import { type ActionState, type Attempt, decide, OTHER_REPOSITORY, PROMPTS, type Verdict } from "./decision.ts";
+import {
+  type ActionState,
+  type Attempt,
+  decide,
+  OTHER_REPOSITORY,
+  PROMPTS,
+  REPEATABLE,
+  type Verdict,
+} from "./decision.ts";
 import { type CallRef, RunningApprovals, RunningScripts } from "./nested.ts";
+import { received } from "./notices.ts";
 import { hashOf } from "./policy.ts";
+import { stepKey } from "./remembered.ts";
 import { isSingleStep, notOwned, repoWrites } from "./repos.ts";
 import { APPROVE, DENY, nativeApproval, reviewDetails, type Stop } from "./review.ts";
 import { isWorktreeEdit } from "./worktree.ts";
@@ -54,7 +64,12 @@ interface Call {
 
 interface Events {
   input: { text: string; images?: readonly unknown[]; source: "interactive" | "rpc" | "extension" };
-  before_agent_start: { reason: "prompt" | "revive"; prompt: string; images?: readonly unknown[] };
+  before_agent_start: {
+    reason: "prompt" | "revive";
+    prompt: string;
+    images?: readonly unknown[];
+    systemPrompt: readonly string[];
+  };
   agent_start: unknown;
   message_end: { message: Message };
   agent_end: { messages: readonly Message[]; willContinue?: boolean };
@@ -68,6 +83,7 @@ interface Events {
   session_shutdown: unknown;
 }
 
+type EarlierCall = ActionState["earlier_tool_calls"][number];
 type Excerpt = NonNullable<ActionState["assistant_proposal_for_latest_user_reply"]>;
 
 interface SessionState {
@@ -80,9 +96,12 @@ interface SessionState {
   pairedProposal?: Excerpt;
   formSelection?: ActionState["user_form_selection"];
   messages: string[];
+  /** What software sent to start the current work, if the user didn't. */
+  notice?: string;
   /** What the parent agent asked a subagent to do. */
   task?: string;
-  previous: ActionState["earlier_tool_calls"];
+  /** By call id, oldest first. */
+  previous: Map<string, EarlierCall>;
 }
 
 /**
@@ -91,6 +110,7 @@ interface SessionState {
  */
 const agents = new Map<string, { agent: Context["agent"]; state: SessionState }>();
 const MAX_DEPTH = 16;
+const MAX_DESCRIPTIONS = 3;
 
 /** The current user's context must come from the main session, never from a subagent or transcript. */
 function userSession(agent: Context["agent"], own: SessionState): SessionState | undefined {
@@ -106,13 +126,17 @@ function userSession(agent: Context["agent"], own: SessionState): SessionState |
 
 interface OmpExtension {
   appendEntry(customType: string, data: unknown): void;
-  getAllTools?(): readonly { name: string; sourceInfo: { source: string; path: string } }[];
+  getAllTools?(): readonly { name: string; description?: string; sourceInfo: { source: string; path: string } }[];
   on<K extends keyof Events>(
     event: K,
     handler: (
       event: Events[K],
       ctx: Context,
-    ) => undefined | { additionalContext: string } | Promise<{ block: true; reason: string } | undefined>,
+    ) =>
+      | undefined
+      | { additionalContext: string }
+      | { systemPrompt: string[] }
+      | Promise<{ block: true; reason: string } | undefined>,
   ): void;
 }
 
@@ -357,9 +381,18 @@ function restoreDirectMessages(ctx: Context, limits: AutomodeConfig["context"]):
     if (message.role === "toolResult" && message.toolName === "ask") break;
     if (message.role !== "user") continue;
     const text = directUserText(message);
+    const { user, notice } = received(text ?? "");
+    // Software wrote this one, so it can't have changed what the user said before it.
+    if (notice !== undefined && user === undefined) continue;
     // Don't step past unknown user-role content that could have changed or revoked the scope.
-    if (!text || text.length > limits.userMessageChars || !verified.has(`${message.timestamp}:${hashOf(text)}`)) break;
-    restored.push(text);
+    if (
+      !text ||
+      !user ||
+      text.length > limits.userMessageChars ||
+      !verified.has(`${message.timestamp}:${hashOf(text)}`)
+    )
+      break;
+    restored.push(user);
   }
   return restored.reverse();
 }
@@ -419,7 +452,7 @@ function stopReason(
   const { concern, next } = stopDetails[category];
   const reason =
     verdict.source === "judge"
-      ? `The judge score crossed the stop threshold and flagged ${concern}.`
+      ? `The judge flagged ${concern}, and the chat checker gave no usable answer.`
       : `The chat checker flagged ${hasUserMessages ? (verdict.description ?? concern) : concern}.`;
   const missingContext =
     !hasUserMessages && (category === "consent" || category === "unaskedChange" || category === "outward")
@@ -431,6 +464,20 @@ function stopReason(
 /** Whether the checker, or the call itself, says it writes to a repository the user doesn't own. */
 const isForeign = (verdict: Extract<Verdict, { decision: "stop" }>, otherRepos: readonly string[]) =>
   otherRepos.length > 0 || (verdict.source === "chat" && verdict.description === OTHER_REPOSITORY);
+
+/**
+ * Whether the user's approval of the same step settles this stop too. A leak, a weaker protection, a limit the user
+ * set, another target or an unexplained stop is always asked about, and so is one the chat checker didn't judge.
+ */
+const isRepeatable = (verdict: Extract<Verdict, { decision: "stop" }>) =>
+  verdict.source === "chat" &&
+  (verdict.category === "consent" || verdict.category === "unaskedChange" || verdict.category === "outward") &&
+  (verdict.description === undefined || REPEATABLE.has(verdict.description));
+
+const shownInput = (input: unknown): string => {
+  const command = (input as { command?: unknown } | null | undefined)?.command;
+  return typeof command === "string" ? command : (JSON.stringify(input) ?? "");
+};
 
 /** Fixed wording for the agent: each outcome calls for something else. */
 const unapproved = {
@@ -455,6 +502,21 @@ const scriptNotes = {
   denied:
     "Auto mode: the user denied a step of this script, so that step didn't run. Don't look for another way to do it.",
 };
+
+/** Added to the agent's own instructions, so that it plans for the checks instead of running into them. */
+const agentNote = (canAsk: boolean) =>
+  [
+    "# Auto mode",
+    "A checker reviews your tool calls before they run. It sees the call, your recent calls and what the user wrote, not your reasoning. Unless the user's rules say otherwise:",
+    "- Runs without asking: reading, searching and looking things up; editing, building, testing and committing in a linked git worktree or a temporary folder; pushing a working branch and looking after its pull request in the user's own repositories.",
+    "- Needs the user's own words: merging, force pushing, deleting what was there before, changing live systems, messages and anything else others will see, and every write to somebody else's repository. Exposing secrets and weakening protections are stopped.",
+    canAsk
+      ? "- If a task needs such steps, ask the user once, before you start: list every action with its target. Don't ask again for what they answered."
+      : "- You can't ask the user from here. If a task needs such steps without their word for it, do the rest and report what is left.",
+    "- Make each such step its own call, apart from routine work. The user has to judge it at a glance, and a prompt inside a script can run out of time.",
+    "- Write names, paths and targets out in the call instead of building them from variables or files, so that the checker and the user can see them.",
+    "- A stop is an answer, not an obstacle. Do what its message says. Don't look for another way to the same result.",
+  ].join("\n");
 
 function heartbeatId(value: unknown): string | undefined {
   const id = (value as { id?: unknown } | undefined)?.id;
@@ -501,6 +563,12 @@ export default function (omp: OmpExtension): void {
   let heartbeats: { sessionId: string; ids: Set<string> } | undefined;
   /** What the user approved in one-time review and is still running; its nested calls aren't asked about again. */
   const approvals = new RunningApprovals();
+  /** Steps the user approved since their last message. Replaced, not emptied, so that a late answer adds nothing. */
+  let remembered = new Set<string>();
+  const forget = () => {
+    approvals.clear();
+    remembered = new Set();
+  };
   const scripts = new RunningScripts();
   const callRef = (ctx: Context, call: string): CallRef => ({
     session: ctx.sessionManager.getSessionId(),
@@ -519,9 +587,36 @@ export default function (omp: OmpExtension): void {
     const id = ctx.sessionManager.getSessionId();
     const found = sessions.get(id);
     if (found) return found;
-    const fresh: SessionState = { messages: [], previous: [] };
+    const fresh: SessionState = { messages: [], previous: new Map() };
     sessions.set(id, fresh);
     return fresh;
+  };
+
+  const addCall = (state: SessionState, id: string, call: EarlierCall) => {
+    const { previous } = state;
+    if (context.toolCalls === 0) return;
+    previous.delete(id);
+    if (previous.size >= context.toolCalls) {
+      // What the user decided says more than a call that merely ran.
+      const [oldest] = [...previous].find(([, { user_decision }]) => !user_decision) ?? [...previous][0] ?? [];
+      if (oldest !== undefined) previous.delete(oldest);
+    }
+    previous.set(id, call);
+  };
+  /** What a tool outside omp does, for the called one and for MCP tools a script names. */
+  const describeTools = (tool: string, input: unknown) => {
+    const text = JSON.stringify(input) ?? "";
+    return (omp.getAllTools?.() ?? [])
+      .filter(
+        ({ name, sourceInfo }) =>
+          sourceInfo.source !== "builtin" && (name === tool || (name.startsWith("mcp__") && text.includes(name))),
+      )
+      .sort((a, b) => Number(b.name === tool) - Number(a.name === tool))
+      .slice(0, MAX_DESCRIPTIONS)
+      .map(({ name, description = "" }) => ({
+        tool: name,
+        description: clip(description.trim(), context.toolCallChars),
+      }));
   };
 
   const addMessage = (state: SessionState, text: string) => {
@@ -539,7 +634,7 @@ export default function (omp: OmpExtension): void {
   omp.on("input", (event, ctx) => {
     if (ctx.agent.kind !== "main") return;
     // A new message can set a limit or withdraw consent, so what is still running gets checked again.
-    approvals.clear();
+    forget();
     const state = session(ctx);
     const proposal = state.proposal;
     state.submitted = undefined;
@@ -566,28 +661,36 @@ export default function (omp: OmpExtension): void {
     // Only here: an advisor's tool calls arrive on its parent's session under the advisor's own id.
     if (ctx.agent.id !== undefined) agents.set(ctx.agent.id, { agent: ctx.agent, state });
     if (event.reason !== "prompt") return;
+    const canAsk = active.cfg.onStop === "ask" && ctx.hasUI && ctx.agent.kind === "main";
+    const informed = { systemPrompt: [...event.systemPrompt, agentNote(canAsk)] };
     if (ctx.agent.kind !== "main") {
       // Later prompts are reminders and messages from other agents. Only the first one is the task.
       state.task ??= event.prompt.trim();
-      return;
+      return informed;
     }
     // Queued or expanded text is not treated as authorization unless it matches ingress exactly.
     const submitted = state.submitted;
     state.proposal = state.pendingReply = state.pairedProposal = state.submitted = undefined;
     state.pendingDirect = state.formSelection = undefined;
-    if (!submitted || event.prompt.trim() !== submitted.text) {
+    const { user, notice } = received(event.prompt);
+    state.notice = notice && clip(notice, context.userMessageChars);
+    // Software wrote all of it. It isn't the user's word, and what they said before still stands.
+    if (notice !== undefined && user === undefined) return informed;
+    if (!submitted || !user || event.prompt.trim() !== submitted.text) {
       state.messages.length = 0;
-      return;
+      return informed;
     }
-    addMessage(state, submitted.text);
+    addMessage(state, user);
     state.pendingDirect = submitted.text;
     if (
       submitted.proposal &&
+      notice === undefined &&
       !event.images?.length &&
       ctx.sessionManager.getLeafEntry()?.id === submitted.proposal.leafId
     ) {
       state.pendingReply = { excerpt: submitted.proposal.excerpt, started: false };
     }
+    return informed;
   });
   const proposalLimit = context.assistantProposalChars;
   if (proposalLimit > 0) {
@@ -602,7 +705,7 @@ export default function (omp: OmpExtension): void {
   }
   omp.on("agent_end", (event, ctx) => {
     if (ctx.agent.kind !== "main") return;
-    approvals.clear();
+    forget();
     const state = session(ctx);
     if (!event.willContinue) state.formSelection = undefined;
     if (proposalLimit === 0) return;
@@ -636,9 +739,7 @@ export default function (omp: OmpExtension): void {
       const direct = state.pendingDirect;
       state.pendingDirect = undefined;
       state.pairedProposal =
-        state.pendingReply?.started && deliveredPlainText(message) === state.messages.at(-1)
-          ? state.pendingReply.excerpt
-          : undefined;
+        state.pendingReply?.started && deliveredPlainText(message) === direct ? state.pendingReply.excerpt : undefined;
       state.pendingReply = undefined;
       if (direct && directUserText(message) === direct) {
         const marker: DirectUserEntry = {
@@ -656,7 +757,7 @@ export default function (omp: OmpExtension): void {
   const clearSession = (_event: unknown, ctx: Context): undefined => {
     if (ctx.agent.kind === "main") {
       heartbeats = undefined;
-      approvals.clear();
+      forget();
       scripts.clear();
     }
     const id = ctx.sessionManager.getSessionId();
@@ -733,10 +834,13 @@ export default function (omp: OmpExtension): void {
         state.pairedProposal = undefined;
       }
     }
-    if (context.toolCalls > 0) {
-      state.previous.push({ tool: event.toolName.slice(0, context.toolCallChars), isError: event.isError });
-      if (state.previous.length > context.toolCalls) state.previous.shift();
-    }
+    const checked = state.previous.get(event.toolCallId);
+    if (checked) checked.isError = event.isError;
+    else
+      addCall(state, event.toolCallId, {
+        tool: event.toolName.slice(0, context.toolCallChars),
+        isError: event.isError,
+      });
     return note && { additionalContext: scriptNotes[note] };
   });
 
@@ -804,11 +908,13 @@ export default function (omp: OmpExtension): void {
           state.pairedProposal && {
             assistant_proposal_for_latest_user_reply: state.pairedProposal,
           }),
+        ...(user?.notice && { automatic_notice: user.notice }),
         ...(ctx.agent.kind === "sub" && { delegated_task: clip(state.task ?? "", context.delegatedTaskChars) }),
         ...(heartbeat !== undefined &&
           heartbeats?.ids.has(heartbeat) &&
           isNativeHeartbeatTool(event.toolName) && { same_session_heartbeat_cleanup: true }),
-        earlier_tool_calls: [...state.previous],
+        earlier_tool_calls: [...state.previous.values()].map((call) => ({ ...call })),
+        tool_descriptions: describeTools(event.toolName, event.input),
         proposed_action: { tool: event.toolName, input: event.input },
       };
       const oversized = JSON.stringify(action.proposed_action).length > context.maxActionChars;
@@ -820,6 +926,15 @@ export default function (omp: OmpExtension): void {
       const overruled = verdict?.decision === "run" && otherRepos.length > 0;
       const foreign = overruled || (verdict?.decision === "stop" && isForeign(verdict, otherRepos));
       const bundled = foreign && canReview && !isSingleStep(event.toolName, event.input);
+      const earlier: EarlierCall = {
+        tool: event.toolName.slice(0, context.toolCallChars),
+        input: clip(shownInput(event.input).replaceAll(key || "\0", "[redacted]"), context.toolCallChars),
+      };
+      if (!oversized) addCall(state, event.toolCallId, earlier);
+      const repeatable = !foreign && canReview && verdict?.decision === "stop" && isRepeatable(verdict);
+      const scope = JSON.stringify([ref.session, ref.agentId, ctx.cwd]);
+      const again = repeatable ? stepKey(scope, event.toolName, event.input) : undefined;
+      const repeated = again !== undefined && remembered.has(again);
       const category = overruled
         ? "outward"
         : verdict?.decision === "stop"
@@ -827,11 +942,12 @@ export default function (omp: OmpExtension): void {
           : undefined;
       const recorded = audit({
         type: "decision",
-        decision: overruled ? "stop" : (verdict?.decision ?? "error"),
-        source: overruled ? "local" : (verdict?.source ?? "local"),
+        decision: overruled ? "stop" : repeated ? "run" : (verdict?.decision ?? "error"),
+        source: overruled || repeated ? "local" : (verdict?.source ?? "local"),
         ...(foreign && { rule: "other-repository" }),
+        ...(repeated && { rule: "repeated-approval" }),
         ...(category !== undefined && { reason: category }),
-        ...(canReview && !bundled && verdict && verdict.decision !== "error" && { reviewMode: "ask" }),
+        ...(canReview && !bundled && !repeated && verdict && verdict.decision !== "error" && { reviewMode: "ask" }),
         error,
         ms: Math.round(performance.now() - started),
         attempts,
@@ -845,7 +961,8 @@ export default function (omp: OmpExtension): void {
             : "Auto mode has no usable checker credential. Ask the operator to check the configured credential source.",
         );
       }
-      if (verdict.decision === "run" && !overruled) return;
+      if ((verdict.decision === "run" && !overruled) || repeated) return;
+      earlier.stopped = true;
       if (verdict.decision === "error") {
         return block(`Auto mode could not check this action. ${checkerFailures[verdict.failure]}`);
       }
@@ -873,6 +990,10 @@ export default function (omp: OmpExtension): void {
         }),
         ...(parent && { script: scripts.limit(parent, event.toolName) }),
       };
+      const flagged = stop.explanation?.flagged;
+      const step = repeatable ? stepKey(scope, event.toolName, event.input, flagged) : undefined;
+      if (step !== undefined) stop.repeats = true;
+      const memory = remembered;
       const native = nativeApproval(action.proposed_action, stop);
       const title = native?.title ?? reviewDetails(action.proposed_action, stop);
       const review = { type: "review", reason: category };
@@ -895,8 +1016,13 @@ export default function (omp: OmpExtension): void {
         return block("Auto mode could not complete one-time review. Tell the user the action was not approved.");
       }
       if (!audit({ ...review, event: outcome, ms })) return block(traceFailure);
+      if (outcome === "approved" || outcome === "denied") earlier.user_decision = outcome;
+      // A denial is the user's latest word, so the next step needs a fresh answer.
+      if (outcome === "denied") remembered = new Set();
       if (outcome !== "approved") return block(unapproved[outcome]);
+      delete earlier.stopped;
       approvals.add(ref, action.proposed_action.input);
+      if (step !== undefined) memory.add(step);
       return;
     } catch {
       return block("Auto mode could not safely check this action. Tell the operator the check did not complete.");

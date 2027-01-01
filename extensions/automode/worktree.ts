@@ -10,7 +10,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 const PLAIN_PATH = /^[\w./@+(),[\] -]+$/;
 const EDIT_HEADER = /^@@:(?:find|repn?|before|after)$/;
 /** Any mention, in a path or the text, of this safety check. */
-const AUTO_MODE = /auto[-_ ]?mode/i;
+export const AUTO_MODE = /auto[-_ ]?mode/i;
 
 /**
  * Dot paths cover .git, CI (.github), agent settings, editor tasks, git hooks, .env files and shell profiles.
@@ -33,7 +33,7 @@ function fields(input: unknown, names: readonly string[]): string[] | undefined 
 }
 
 /** Files an edit or write names, or undefined if the call has any form not known here. */
-function targets(tool: string, input: unknown): string[] | undefined {
+export function targets(tool: string, input: unknown): string[] | undefined {
   if (tool === "write") {
     const path = fields(input, ["path", "content"])?.[0];
     return path === undefined ? undefined : [path];

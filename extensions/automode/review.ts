@@ -44,6 +44,8 @@ export interface Stop {
   otherRepo?: { names: readonly string[]; certain: boolean };
   /** Set for a call made by a script, whose own time limit, in seconds, runs on while the prompt is open. */
   script?: { limit?: number };
+  /** Set when an approval also covers the same step later in the request. */
+  repeats?: boolean;
 }
 
 const MAX_LINE = 200;
@@ -83,7 +85,7 @@ function locate(quote = "", input: unknown): { text: string; where: string } | u
 
 /** What the user has to judge, most important first. Each is one line, so that none can pass for the action. */
 function headlines(
-  { reason, explanation, otherRepo, script }: Stop,
+  { reason, explanation, otherRepo, script, repeats }: Stop,
   why: string,
   input: unknown,
   quote = (text: string) => text,
@@ -104,6 +106,11 @@ function headlines(
     ...(script
       ? [
           `Time limit: this step is part of a running script, and ${limit} keeps running. If it runs out, this step doesn't run.`,
+        ]
+      : []),
+    ...(repeats
+      ? [
+          `If you approve: ${flagged ? "the flagged step" : "this step"} can run again on the same target until you write again or the run ends.`,
         ]
       : []),
   ];
