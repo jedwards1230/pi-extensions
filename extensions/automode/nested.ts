@@ -1,5 +1,3 @@
-import { setTimeout as delay } from "node:timers/promises";
-
 /**
  * Lets a one-time approval cover the tool calls the approved call makes, so that one decision isn't asked twice.
  * The user approved the text in the prompt, and a script can build a call that never appeared there. So a nested
@@ -112,9 +110,7 @@ export class RunningApprovals {
   }
 }
 
-/** How long to wait for a script's own result after one of its prompts closed without an answer. */
-const SCRIPT_END_MS = 2_000;
-/** How much earlier than its limit a background script may close its prompts. */
+/** How much earlier than its limit a script may close its prompts. */
 const LIMIT_SLACK_MS = 250;
 
 interface Script {
@@ -122,40 +118,34 @@ interface Script {
   started: number;
   /** Seconds, once known. */
   limit?: number;
-  /** Runs in the background: omp already returned its result, and reports the end in a message. */
-  background: boolean;
   /** Prompts for calls it made that have no answer yet. */
   open: number;
   denied: boolean;
-  /** Settles when the script's result arrives: whether its time ran out. */
-  ended: Promise<boolean>;
-  end: (expired: boolean) => void;
+  /** The limit closed one of its prompts. */
+  expired: boolean;
 }
+
+const ranOut = ({ started, limit }: Script) =>
+  limit !== undefined && performance.now() - started + LIMIT_SLACK_MS >= limit * 1_000;
 
 /**
  * Scripts in progress. omp doesn't pause a script's time limit while an extension's prompt is open, except for an
- * eval cell that waits for one of omp's own tools. It reports a prompt the limit closed like one the user closed. Only the script's own result tells them apart, or the clock if
- * omp moved the script to the background.
+ * eval cell that waits for one of omp's own tools. It reports a prompt the limit closed like one the user closed, so
+ * the clock has to tell them apart. What the script prints can't: it could claim anything.
  */
 export class RunningScripts {
   readonly #scripts = new Map<string, Script>();
 
   /** The call may run now, so its time limit starts. */
   start(ref: CallRef, tool: string, input: unknown): void {
-    let end: Script["end"] = () => {};
-    const ended = new Promise<boolean>((resolve) => {
-      end = resolve;
-    });
     const limit = (input as { timeout?: unknown } | undefined)?.timeout;
     this.#scripts.set(keyOf(ref), {
       tool,
       started: performance.now(),
       ...(typeof limit === "number" && limit > 0 && { limit }),
-      background: false,
       open: 0,
       denied: false,
-      ended,
-      end,
+      expired: false,
     });
   }
 
@@ -166,7 +156,7 @@ export class RunningScripts {
     return script.limit === undefined ? {} : { limit: script.limit };
   }
 
-  /** Runs one prompt for a call the script made. An unanswered one counts as open until the script's fate is known. */
+  /** Runs one prompt for a call the script made. */
   async prompt(
     ref: CallRef,
     tool: string,
@@ -179,39 +169,26 @@ export class RunningScripts {
     try {
       const answer = await ask();
       if (answer === "denied") script.denied = true;
-      if (answer !== "dismissed" || !limited) return answer;
-      if (script.background) {
-        const spent = performance.now() - script.started + LIMIT_SLACK_MS;
-        return script.limit !== undefined && spent >= script.limit * 1_000 ? "timed_out" : "dismissed";
-      }
-      const waited = new AbortController();
-      const expired = await Promise.race([
-        script.ended,
-        delay(SCRIPT_END_MS, false, { signal: waited.signal }).catch(() => false),
-      ]);
-      waited.abort();
-      return expired ? "timed_out" : "dismissed";
+      if (answer !== "dismissed" || !limited || !ranOut(script)) return answer;
+      script.expired = true;
+      return "timed_out";
     } finally {
       if (limited) script.open--;
     }
   }
 
-  /** omp moved the script to the background. Says whether one of its steps is waiting for the user. */
-  background(ref: CallRef, limit: number | undefined): boolean {
+  /**
+   * omp returned a result for the script. Says what the agent can't tell from it about the steps that needed the user.
+   * `limit` is the one omp applied, if it says so. In the background, the script itself goes on.
+   */
+  result(ref: CallRef, background: boolean, limit?: number): "waiting" | "expired" | "denied" | undefined {
     const script = this.#scripts.get(keyOf(ref));
-    if (!script) return false;
-    script.background = true;
-    script.limit ??= limit;
-    return script.open > 0;
-  }
-
-  /** The script's result arrived. Says what the agent can't tell from it about the steps that needed the user. */
-  end(ref: CallRef, expired: boolean): "expired" | "denied" | undefined {
-    const script = this.#scripts.get(keyOf(ref));
+    if (!script) return undefined;
+    script.limit = limit ?? script.limit;
+    if (background) return script.open > 0 ? "waiting" : undefined;
     this.#scripts.delete(keyOf(ref));
-    script?.end(expired);
-    if (expired && script?.open) return "expired";
-    return script?.denied ? "denied" : undefined;
+    if (script.expired || (script.open > 0 && ranOut(script))) return "expired";
+    return script.denied ? "denied" : undefined;
   }
 
   clear(): void {

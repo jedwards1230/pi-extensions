@@ -432,27 +432,6 @@ function stopReason(
 const isForeign = (verdict: Extract<Verdict, { decision: "stop" }>, otherRepos: readonly string[]) =>
   otherRepos.length > 0 || (verdict.source === "chat" && verdict.description === OTHER_REPOSITORY);
 
-/** Whether omp stopped the call because its time ran out. bash sets a flag; eval only says so in its output. */
-function ranOutOfTime({ toolName, content, details }: Events["tool_result"]): boolean {
-  if ((details as { timedOut?: unknown } | undefined)?.timedOut === true) return true;
-  return (
-    toolName === "eval" &&
-    Array.isArray(content) &&
-    content.some((part) => typeof part?.text === "string" && /\btimed out after \d/.test(part.text))
-  );
-}
-
-/**
- * Whether omp moved a script that is still running to the background, and the limit its notice gives in seconds. The
- * script can print such a notice too, so it only says how to label a prompt that closed without an answer.
- */
-function movedToBackground({ content, details }: Events["tool_result"]): { limit?: number } | undefined {
-  if ((details as { async?: { state?: unknown } } | undefined)?.async?.state !== "running") return undefined;
-  const text = Array.isArray(content) ? content.map((part) => part?.text).join("\n") : "";
-  const limit = Number([...text.matchAll(/, deadline (\d+(?:\.\d+)?)s total;/g)].at(-1)?.[1]);
-  return limit > 0 ? { limit } : {};
-}
-
 /** Fixed wording for the agent: each outcome calls for something else. */
 const unapproved = {
   denied:
@@ -702,9 +681,10 @@ export default function (omp: OmpExtension): void {
   omp.on("tool_result", (event, ctx) => {
     const ref = callRef(ctx, event.toolCallId);
     approvals.end(ref);
-    const background = movedToBackground(event);
-    const waiting = background && scripts.background(ref, background.limit) ? "waiting" : undefined;
-    const note = background ? waiting : scripts.end(ref, ranOutOfTime(event));
+    // omp sets these itself. What a script prints, which can look the same, is in the content.
+    const details = event.details as { async?: { state?: unknown }; timeoutSeconds?: unknown } | undefined;
+    const limit = typeof details?.timeoutSeconds === "number" ? details.timeoutSeconds : undefined;
+    const note = scripts.result(ref, details?.async?.state === "running", limit);
     const state = session(ctx);
     if (
       paseoAgentId &&

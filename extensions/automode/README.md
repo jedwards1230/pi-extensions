@@ -225,9 +225,9 @@ omp moves a slow script to the background a second before its limit, or after a 
 at that point, the agent is told so, next to omp's own notice: if the limit runs out, nobody denied that step, and it
 should run it as its own call. If omp can't move the script, the agent reads the same next to the timeout error.
 
-omp reports an expired prompt and a closed one in the same way. Auto Mode tells them apart by the script's result: if
-that says within two seconds that it ran out of time, the prompt expired. For a script in the background it compares the
-time since the script started with the limit. Stopping the whole run counts as `dismissed`.
+omp reports an expired prompt and a closed one in the same way. Auto Mode tells them apart by the clock: a prompt that
+closed without an answer once its script's limit was up has expired. If the limit isn't known, which happens in an
+`eval` cell that doesn't set one, it counts as `dismissed`. So does stopping the whole run.
 
 #### Approval forms
 

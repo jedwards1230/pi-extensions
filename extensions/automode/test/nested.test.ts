@@ -321,40 +321,51 @@ test("tells an expired prompt from a closed one and a denial, in the trace and t
   const omp = start(t);
   const { state } = omp;
   const step = { ...nested, input: { path: "guides/other" } };
-  const timeout = { ...outer, input: { command, timeout: 60 } };
-  const ended = (details: object) => omp.emit("tool_result", { ...timeout, isError: true, details });
+  const script = (timeout?: number) => ({ ...outer, input: { command, ...(timeout !== undefined && { timeout }) } });
+  const ended = (details: object, text = "") =>
+    omp.emit("tool_result", { ...outer, isError: true, details, content: [{ type: "text", text }] });
   const last = () => omp.rows().at(-1);
   const blocked = (payload: object) => omp.emit("tool_call", payload);
-  const prompted = async () => {
+  /** Starts a script, and leaves the prompt for its step open. */
+  const waiting = async (timeout?: number) => {
+    state.answer = undefined;
+    await omp.call(script(timeout));
+    let close: (answer: undefined) => void = () => {};
+    state.answer = () =>
+      new Promise((resolve) => {
+        close = resolve;
+      });
+    const result = blocked(step);
     while (last().event !== "requested") await setImmediate();
+    return {
+      close: () => {
+        close(undefined);
+        return result;
+      },
+    };
   };
 
   // omp closes the prompt as the limit runs out, and reports the script's result right after.
-  await omp.call(timeout);
-  let close: (answer: undefined) => void = () => {};
-  state.answer = () =>
-    new Promise((resolve) => {
-      close = resolve;
-    });
-  const expired = blocked(step);
-  await prompted();
-  assert.match(state.title, /part of a running script, and its 60 s time limit keeps running/);
-  close(undefined);
-  await setImmediate();
-  const result = await ended({ timedOut: true });
-  assert.match(result.additionalContext, /ran out of time.*Nobody denied.*run that step as its own call/);
-  assert.match((await expired).reason, /time limit ran out before the user answered\. Nobody denied it/);
+  const expired = await waiting(0.2);
+  assert.match(state.title, /part of a running script, and its 0\.2 s time limit keeps running/);
+  assert.match((await expired.close()).reason, /time limit ran out before the user answered\. Nobody denied it/);
+  assert.equal(last().event, "timed_out");
+  const note = /ran out of time.*Nobody denied.*run that step as its own call/;
+  assert.match((await ended({ timeoutSeconds: 0.2 })).additionalContext, note);
+  // The result can also come first.
+  const late = await waiting(0.2);
+  assert.match((await ended({ timeoutSeconds: 0.2 })).additionalContext, note);
+  await late.close();
   assert.equal(last().event, "timed_out");
 
-  // The user closed it, or stopped the whole run: no answer, and the limit isn't to blame.
-  state.answer = undefined;
-  await omp.call(timeout);
+  // The user closed it, or stopped the whole run: no answer, and the limit isn't to blame, whatever the script prints.
+  for (const timeout of [60, undefined]) {
+    const closed = await waiting(timeout);
+    assert.match((await closed.close()).reason, /neither approved nor denied/);
+    assert.equal(last().event, "dismissed");
+    assert.equal(await ended({}, "[timed out after 1s]"), undefined);
+  }
   state.answer = async () => undefined;
-  const closed = blocked(step);
-  await prompted();
-  assert.equal(await ended({}), undefined);
-  assert.match((await closed).reason, /neither approved nor denied/);
-  assert.equal(last().event, "dismissed");
   assert.match((await blocked(outer)).reason, /neither approved nor denied/);
   assert.equal(last().event, "dismissed");
   // Some clients let people type an answer. Only the button itself approves.
@@ -362,60 +373,42 @@ test("tells an expired prompt from a closed one and a denial, in the trace and t
   assert.match((await blocked(outer)).reason, /neither approved nor denied/);
 
   state.answer = undefined;
-  await omp.call(timeout);
+  await omp.call(script(0.2));
   state.approves = false;
   assert.match((await blocked(step)).reason, /the user denied it\. Don't look for another way/);
   assert.equal(last().event, "denied");
   // A script can swallow the error, so its result says so too, even if it then ran out of time.
-  assert.match((await ended({ timedOut: true })).additionalContext, /the user denied a step/);
+  assert.match((await ended({ timeoutSeconds: 0.2 })).additionalContext, /the user denied a step/);
 
   // A script that timed out by itself has nothing to explain.
   state.approves = true;
-  await omp.call(timeout);
-  assert.equal(await ended({ timedOut: true }), undefined);
-
-  // eval only says it in its output.
-  await omp.call({ toolName: "eval", toolCallId: "cell", input: { code: "run()" } });
-  state.answer = async () => undefined;
-  const inCell = blocked({ ...step, parentToolCallId: "cell" });
-  await prompted();
-  const cell = { toolName: "eval", toolCallId: "cell", input: {}, isError: true };
-  const note = await omp.emit("tool_result", { ...cell, content: [{ type: "text", text: "[timed out after 30s]" }] });
-  assert.match(note.additionalContext, /ran out of time/);
-  await inCell;
-  assert.equal(last().event, "timed_out");
+  await omp.call(script(0.2));
+  assert.equal(await ended({ timeoutSeconds: 0.2 }), undefined);
 
   // omp does pause an eval cell that waits for one of omp's own tools.
-  state.answer = undefined;
-  await omp.call({ toolName: "eval", toolCallId: "cell", input: { code: "run()", timeout: 5 } });
+  await omp.call({ toolName: "eval", toolCallId: "cell", input: { code: "run()", timeout: 0.2 } });
   state.answer = async () => undefined;
   await blocked({ ...nested, toolName: "bash", parentToolCallId: "cell", input: { command: "git push" } });
   assert.doesNotMatch(state.title, /time limit/);
   assert.equal(last().event, "dismissed");
+  await blocked({ ...step, parentToolCallId: "cell" });
+  assert.match(state.title, /time limit/);
+  assert.equal(last().event, "timed_out");
 
-  // omp moves a slow script to the background just before its limit, so its own result comes too late to ask.
-  for (const [notice, event] of [
-    ["[backgrounded as job-1, deadline 0.2s total; result arrives as follow-up; never poll]", "timed_out"],
-    ["[backgrounded as job-1, deadline 60s total; result arrives as follow-up; never poll]", "dismissed"],
-    ["[backgrounded as job-1, no deadline; result arrives as follow-up; never poll]", "dismissed"],
+  // omp moves a slow script to the background just before its limit, so the agent hears of the open step before that.
+  const async = { state: "running", jobId: "job-1" };
+  for (const [limit, event] of [
+    [0.2, "timed_out"],
+    [60, "dismissed"],
   ] as const) {
-    state.answer = undefined;
-    await omp.call(outer);
-    state.answer = () =>
-      new Promise((resolve) => {
-        close = resolve;
-      });
-    const waiting = blocked(step);
-    await prompted();
-    const moved = { ...outer, isError: false, content: [{ type: "text", text: notice }] };
-    const told = await omp.emit("tool_result", { ...moved, details: { async: { state: "running", jobId: "job-1" } } });
+    const moved = await waiting();
+    const told = await ended({ async, timeoutSeconds: limit });
     assert.match(told.additionalContext, /waiting for the user's answer.*nobody denied it.*as its own call/);
-    close(undefined);
-    await waiting;
-    assert.equal(last().event, event, notice);
+    await moved.close();
+    assert.equal(last().event, event);
   }
   // Nothing to say about a background script that needs no answer.
   state.answer = undefined;
-  await omp.call(outer);
-  assert.equal(await omp.emit("tool_result", { ...outer, details: { async: { state: "running" } } }), undefined);
+  await omp.call(script());
+  assert.equal(await ended({ async }), undefined);
 });
