@@ -1,3 +1,5 @@
+import { setTimeout as delay } from "node:timers/promises";
+
 /**
  * Lets a one-time approval cover the tool calls the approved call makes, so that one decision isn't asked twice.
  * The user approved the text in the prompt, and a script can build a call that never appeared there. So a nested
@@ -12,8 +14,10 @@ export interface CallRef {
   call: string;
 }
 
+const keyOf = ({ session, agentId, call }: CallRef) => JSON.stringify([session, agentId, call]);
+
 /** Every value in a tool input, with the name it was given under. Empty values count: they can mean "all". */
-function* values(input: unknown, name = ""): Generator<[name: string, value: unknown]> {
+export function* values(input: unknown, name = ""): Generator<[name: string, value: unknown]> {
   if (input === undefined) return;
   if (input === null || typeof input !== "object") yield [name, input];
   else if (Array.isArray(input)) {
@@ -85,19 +89,18 @@ export class RunningApprovals {
    * together from two arguments isn't one the user saw.
    */
   readonly #arguments = new Map<string, readonly (readonly string[])[]>();
-  readonly #key = ({ session, agentId, call }: CallRef) => JSON.stringify([session, agentId, call]);
 
   add(ref: CallRef, input: unknown): void {
     const shown = [...values(input)].map(([, value]) => String(value));
     this.#arguments.set(
-      this.#key(ref),
+      keyOf(ref),
       shown.map((text) => [text, readEscapes(text)]),
     );
   }
 
   /** The call ended, or a new call reuses its id. */
   end(ref: CallRef): void {
-    this.#arguments.delete(this.#key(ref));
+    this.#arguments.delete(keyOf(ref));
   }
 
   clear(): void {
@@ -105,6 +108,113 @@ export class RunningApprovals {
   }
 
   covers(parent: CallRef, tool: string, input: unknown): boolean {
-    return this.#arguments.get(this.#key(parent))?.some((texts) => shows(texts, tool, input)) ?? false;
+    return this.#arguments.get(keyOf(parent))?.some((texts) => shows(texts, tool, input)) ?? false;
+  }
+}
+
+/** How long to wait for a script's own result after one of its prompts closed without an answer. */
+const SCRIPT_END_MS = 2_000;
+/** How much earlier than its limit a background script may close its prompts. */
+const LIMIT_SLACK_MS = 250;
+
+interface Script {
+  tool: string;
+  started: number;
+  /** Seconds, once known. */
+  limit?: number;
+  /** Runs in the background: omp already returned its result, and reports the end in a message. */
+  background: boolean;
+  /** Prompts for calls it made that have no answer yet. */
+  open: number;
+  denied: boolean;
+  /** Settles when the script's result arrives: whether its time ran out. */
+  ended: Promise<boolean>;
+  end: (expired: boolean) => void;
+}
+
+/**
+ * Scripts in progress. omp doesn't pause a script's time limit while an extension's prompt is open, except for an
+ * eval cell that waits for one of omp's own tools. It reports a prompt the limit closed like one the user closed. Only the script's own result tells them apart, or the clock if
+ * omp moved the script to the background.
+ */
+export class RunningScripts {
+  readonly #scripts = new Map<string, Script>();
+
+  /** The call may run now, so its time limit starts. */
+  start(ref: CallRef, tool: string, input: unknown): void {
+    let end: Script["end"] = () => {};
+    const ended = new Promise<boolean>((resolve) => {
+      end = resolve;
+    });
+    const limit = (input as { timeout?: unknown } | undefined)?.timeout;
+    this.#scripts.set(keyOf(ref), {
+      tool,
+      started: performance.now(),
+      ...(typeof limit === "number" && limit > 0 && { limit }),
+      background: false,
+      open: 0,
+      denied: false,
+      ended,
+      end,
+    });
+  }
+
+  /** The limit that keeps running while a call this script made waits for the user, in seconds if it is known. */
+  limit(ref: CallRef, tool: string): { limit?: number } | undefined {
+    const script = this.#scripts.get(keyOf(ref));
+    if (!script || (script.tool === "eval" && !tool.startsWith("mcp__"))) return undefined;
+    return script.limit === undefined ? {} : { limit: script.limit };
+  }
+
+  /** Runs one prompt for a call the script made. An unanswered one counts as open until the script's fate is known. */
+  async prompt(
+    ref: CallRef,
+    tool: string,
+    ask: () => Promise<"approved" | "denied" | "dismissed">,
+  ): Promise<"approved" | "denied" | "dismissed" | "timed_out"> {
+    const script = this.#scripts.get(keyOf(ref));
+    if (!script) return ask();
+    const limited = this.limit(ref, tool) !== undefined;
+    if (limited) script.open++;
+    try {
+      const answer = await ask();
+      if (answer === "denied") script.denied = true;
+      if (answer !== "dismissed" || !limited) return answer;
+      if (script.background) {
+        const spent = performance.now() - script.started + LIMIT_SLACK_MS;
+        return script.limit !== undefined && spent >= script.limit * 1_000 ? "timed_out" : "dismissed";
+      }
+      const waited = new AbortController();
+      const expired = await Promise.race([
+        script.ended,
+        delay(SCRIPT_END_MS, false, { signal: waited.signal }).catch(() => false),
+      ]);
+      waited.abort();
+      return expired ? "timed_out" : "dismissed";
+    } finally {
+      if (limited) script.open--;
+    }
+  }
+
+  /** omp moved the script to the background. Says whether one of its steps is waiting for the user. */
+  background(ref: CallRef, limit: number | undefined): boolean {
+    const script = this.#scripts.get(keyOf(ref));
+    if (!script) return false;
+    script.background = true;
+    script.limit ??= limit;
+    return script.open > 0;
+  }
+
+  /** The script's result arrived. Says what the agent can't tell from it about the steps that needed the user. */
+  end(ref: CallRef, expired: boolean): "expired" | "denied" | undefined {
+    const script = this.#scripts.get(keyOf(ref));
+    this.#scripts.delete(keyOf(ref));
+    script?.end(expired);
+    if (expired && script?.open) return "expired";
+    return script?.denied ? "denied" : undefined;
+  }
+
+  clear(): void {
+    this.#scripts.clear();
   }
 }

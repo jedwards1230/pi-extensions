@@ -1,10 +1,11 @@
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { appendTrace, releaseCommit } from "./audit.ts";
 import { type AutomodeConfig, configReader, readKey } from "./config.ts";
-import { type ActionState, type Attempt, decide, PROMPTS, type Verdict } from "./decision.ts";
-import { type CallRef, RunningApprovals } from "./nested.ts";
+import { type ActionState, type Attempt, decide, OTHER_REPOSITORY, PROMPTS, type Verdict } from "./decision.ts";
+import { type CallRef, RunningApprovals, RunningScripts } from "./nested.ts";
 import { hashOf } from "./policy.ts";
-import { APPROVE, DENY, nativeApproval, reviewDetails } from "./review.ts";
+import { isSingleStep, notOwned, repoWrites } from "./repos.ts";
+import { APPROVE, DENY, nativeApproval, reviewDetails, type Stop } from "./review.ts";
 import { isWorktreeEdit } from "./worktree.ts";
 
 // Subsets of omp v19.8.6's extension context, session entries and message types (not upstream Pi's).
@@ -39,7 +40,6 @@ interface Context {
   hasPendingMessages(): boolean;
   hasUI: boolean;
   ui: {
-    confirm(title: string, message: string): Promise<boolean>;
     select(title: string, options: string[]): Promise<string | undefined>;
     notify(message: string, type: "info" | "warning" | "error"): void;
   };
@@ -109,7 +109,10 @@ interface OmpExtension {
   getAllTools?(): readonly { name: string; sourceInfo: { source: string; path: string } }[];
   on<K extends keyof Events>(
     event: K,
-    handler: (event: Events[K], ctx: Context) => undefined | Promise<{ block: true; reason: string } | undefined>,
+    handler: (
+      event: Events[K],
+      ctx: Context,
+    ) => undefined | { additionalContext: string } | Promise<{ block: true; reason: string } | undefined>,
   ): void;
 }
 
@@ -425,6 +428,55 @@ function stopReason(
   return `${reason}${missingContext}${canReview ? "" : ` ${next}`}`;
 }
 
+/** Whether the checker, or the call itself, says it writes to a repository the user doesn't own. */
+const isForeign = (verdict: Extract<Verdict, { decision: "stop" }>, otherRepos: readonly string[]) =>
+  otherRepos.length > 0 || (verdict.source === "chat" && verdict.description === OTHER_REPOSITORY);
+
+/** Whether omp stopped the call because its time ran out. bash sets a flag; eval only says so in its output. */
+function ranOutOfTime({ toolName, content, details }: Events["tool_result"]): boolean {
+  if ((details as { timedOut?: unknown } | undefined)?.timedOut === true) return true;
+  return (
+    toolName === "eval" &&
+    Array.isArray(content) &&
+    content.some((part) => typeof part?.text === "string" && /\btimed out after \d/.test(part.text))
+  );
+}
+
+/**
+ * Whether omp moved a script that is still running to the background, and the limit its notice gives in seconds. The
+ * script can print such a notice too, so it only says how to label a prompt that closed without an answer.
+ */
+function movedToBackground({ content, details }: Events["tool_result"]): { limit?: number } | undefined {
+  if ((details as { async?: { state?: unknown } } | undefined)?.async?.state !== "running") return undefined;
+  const text = Array.isArray(content) ? content.map((part) => part?.text).join("\n") : "";
+  const limit = Number([...text.matchAll(/, deadline (\d+(?:\.\d+)?)s total;/g)].at(-1)?.[1]);
+  return limit > 0 ? { limit } : {};
+}
+
+/** Fixed wording for the agent: each outcome calls for something else. */
+const unapproved = {
+  denied:
+    "Auto mode stopped this action and the user denied it. Don't look for another way to do it. Go on without it, " +
+    "or ask the user what they want instead.",
+  dismissed:
+    "Auto mode stopped this action. The prompt was closed without an answer, so the user neither approved nor denied " +
+    "it. Ask the user before you try it again.",
+  timed_out:
+    "Auto mode stopped this action. The script's time limit ran out before the user answered. Nobody denied it.",
+};
+const scriptNotes = {
+  waiting:
+    "Auto mode: a step of this script is waiting for the user's answer, and the script's time limit keeps running. If " +
+    "the limit runs out first, that step didn't run, but nobody denied it. Then check what the script already changed, " +
+    "and run that step as its own call with its arguments written out, so that the user can take their time to answer.",
+  expired:
+    "Auto mode: this script ran out of time while one of its steps waited for the user's answer. Nobody denied that " +
+    "step. It didn't run, and the steps after it may not have run either. Check what the script already changed, then " +
+    "run that step as its own call with its arguments written out, so that the user can take their time to answer.",
+  denied:
+    "Auto mode: the user denied a step of this script, so that step didn't run. Don't look for another way to do it.",
+};
+
 function heartbeatId(value: unknown): string | undefined {
   const id = (value as { id?: unknown } | undefined)?.id;
   return typeof id === "string" && id !== "" ? id : undefined;
@@ -470,6 +522,7 @@ export default function (omp: OmpExtension): void {
   let heartbeats: { sessionId: string; ids: Set<string> } | undefined;
   /** What the user approved in one-time review and is still running; its nested calls aren't asked about again. */
   const approvals = new RunningApprovals();
+  const scripts = new RunningScripts();
   const callRef = (ctx: Context, call: string): CallRef => ({
     session: ctx.sessionManager.getSessionId(),
     agentId: ctx.agent.id,
@@ -625,6 +678,7 @@ export default function (omp: OmpExtension): void {
     if (ctx.agent.kind === "main") {
       heartbeats = undefined;
       approvals.clear();
+      scripts.clear();
     }
     const id = ctx.sessionManager.getSessionId();
     const agentId = ctx.agent.id;
@@ -646,7 +700,11 @@ export default function (omp: OmpExtension): void {
   omp.on("session_switch", clearSession);
   omp.on("session_shutdown", clearSession);
   omp.on("tool_result", (event, ctx) => {
-    approvals.end(callRef(ctx, event.toolCallId));
+    const ref = callRef(ctx, event.toolCallId);
+    approvals.end(ref);
+    const background = movedToBackground(event);
+    const waiting = background && scripts.background(ref, background.limit) ? "waiting" : undefined;
+    const note = background ? waiting : scripts.end(ref, ranOutOfTime(event));
     const state = session(ctx);
     if (
       paseoAgentId &&
@@ -699,9 +757,10 @@ export default function (omp: OmpExtension): void {
       state.previous.push({ tool: event.toolName.slice(0, context.toolCallChars), isError: event.isError });
       if (state.previous.length > context.toolCalls) state.previous.shift();
     }
+    return note && { additionalContext: scriptNotes[note] };
   });
 
-  omp.on("tool_call", async (event, ctx) => {
+  const check = async (event: Events["tool_call"], ctx: Context) => {
     const block = (reason: string) => ({
       block: true as const,
       reason: `${reason} Do not retry this action through another tool.`,
@@ -738,10 +797,11 @@ export default function (omp: OmpExtension): void {
         const row = { type: "decision", decision: "run", source: "local", rule: "worktree-edit" };
         return audit(row) ? undefined : block(traceFailure);
       }
-      if (
-        event.parentToolCallId !== undefined &&
-        approvals.covers(callRef(ctx, event.parentToolCallId), event.toolName, event.input)
-      ) {
+      const parent = event.parentToolCallId === undefined ? undefined : callRef(ctx, event.parentToolCallId);
+      const targets = repoWrites(event.toolName, event.input);
+      // Without prompts, the checker alone decides whether the user asked for a write there.
+      const otherRepos = cfg.onStop === "ask" ? notOwned(targets, cfg.rules.environment) : [];
+      if (parent && otherRepos.length === 0 && approvals.covers(parent, event.toolName, event.input)) {
         const row = { type: "decision", decision: "run", source: "local", rule: "approved-parent" };
         return audit(row) ? undefined : block(traceFailure);
       }
@@ -776,16 +836,22 @@ export default function (omp: OmpExtension): void {
       const error = oversized ? "action-too-large" : !key ? "missing-credential" : undefined;
       const verdict = key && !error ? await decide(cfg, key, action, attempts) : undefined;
       const canReview = cfg.onStop === "ask" && ctx.hasUI && ctx.agent.kind === "main";
-      const category =
-        verdict?.decision === "stop"
+      // A write to somebody else's repository gets a prompt of its own, even if the checker would let it run.
+      const overruled = verdict?.decision === "run" && otherRepos.length > 0;
+      const foreign = overruled || (verdict?.decision === "stop" && isForeign(verdict, otherRepos));
+      const bundled = foreign && canReview && !isSingleStep(event.toolName, event.input);
+      const category = overruled
+        ? "outward"
+        : verdict?.decision === "stop"
           ? ((verdict.source === "judge" ? verdict.signal : verdict.category) ?? "unspecified")
           : undefined;
       const recorded = audit({
         type: "decision",
-        decision: verdict?.decision ?? "error",
-        source: verdict?.source ?? "local",
+        decision: overruled ? "stop" : (verdict?.decision ?? "error"),
+        source: overruled ? "local" : (verdict?.source ?? "local"),
+        ...(foreign && { rule: "other-repository" }),
         ...(category !== undefined && { reason: category }),
-        ...(canReview && verdict && verdict.decision !== "error" && { reviewMode: "ask" }),
+        ...(canReview && !bundled && verdict && verdict.decision !== "error" && { reviewMode: "ask" }),
         error,
         ms: Math.round(performance.now() - started),
         attempts,
@@ -799,46 +865,68 @@ export default function (omp: OmpExtension): void {
             : "Auto mode has no usable checker credential. Ask the operator to check the configured credential source.",
         );
       }
-      if (verdict.decision === "run") return;
+      if (verdict.decision === "run" && !overruled) return;
       if (verdict.decision === "error") {
         return block(`Auto mode could not check this action. ${checkerFailures[verdict.failure]}`);
       }
-      const reason = stopReason(
-        verdict,
-        action.user_messages_oldest_first.length > 0 || !!action.user_form_selection,
-        canReview,
-      );
-      if (canReview) {
-        const native = nativeApproval(action.proposed_action, reason);
-        const review = { type: "review", reason: category };
-        if (!audit({ ...review, event: "requested" })) return block(traceFailure);
-        const prompted = performance.now();
-        let approved: boolean;
-        try {
-          if (native) {
-            ctx.ui.notify(native.note, "warning");
-            approved = (await ctx.ui.select(native.title, [APPROVE, DENY])) === APPROVE;
-          } else {
-            const details = reviewDetails(action.proposed_action, reason);
-            approved = await ctx.ui.confirm("Auto mode stopped this action. Run it once?", details);
-          }
-        } catch {
-          if (!audit({ ...review, event: "error", ms: Math.round(performance.now() - prompted) })) {
-            return block(traceFailure);
-          }
-          return block("Auto mode could not complete one-time review. Tell the user the action was not approved.");
-        }
-        const ms = Math.round(performance.now() - prompted);
-        if (!audit({ ...review, event: approved ? "approved" : "not_approved", ms })) return block(traceFailure);
-        if (approved) {
-          approvals.add(ref, action.proposed_action.input);
-          return;
-        }
-        return block("Auto mode stopped this action. The user did not approve it in one-time review.");
+      if (bundled) {
+        return block(
+          "Auto mode stopped this action. It writes to a repository the user does not own and may do other things too, " +
+            "so it can't be approved as a whole. Make that write its own call, with the repository and arguments " +
+            "written out and nothing else in it. Run the other steps separately.",
+        );
       }
-      return block(`Auto mode stopped this action. ${reason}`);
+      const hasUserMessages = action.user_messages_oldest_first.length > 0 || !!action.user_form_selection;
+      const reason =
+        verdict.decision === "run"
+          ? "Every write to somebody else's repository needs the user's own approval."
+          : stopReason(verdict, hasUserMessages, canReview);
+      if (!canReview) {
+        const handover = overruled ? " Leave this step to the main session, which can ask the user." : "";
+        return block(`Auto mode stopped this action. ${reason}${handover}`);
+      }
+      const stop: Stop = {
+        reason,
+        ...(verdict.decision === "stop" && verdict.source === "chat" && { explanation: verdict.explanation }),
+        ...(foreign && {
+          otherRepo: { names: otherRepos.length ? otherRepos : targets, certain: otherRepos.length > 0 },
+        }),
+        ...(parent && { script: scripts.limit(parent, event.toolName) }),
+      };
+      const native = nativeApproval(action.proposed_action, stop);
+      const title = native?.title ?? reviewDetails(action.proposed_action, stop);
+      const review = { type: "review", reason: category };
+      if (!audit({ ...review, event: "requested" })) return block(traceFailure);
+      const prompted = performance.now();
+      const ask = async () => {
+        if (native) ctx.ui.notify(native.note, "warning");
+        const answer = await ctx.ui.select(title, [APPROVE, DENY]);
+        return answer === APPROVE ? "approved" : answer === DENY ? "denied" : "dismissed";
+      };
+      let outcome: Awaited<ReturnType<RunningScripts["prompt"]>>;
+      let ms: number;
+      try {
+        outcome = await (parent ? scripts.prompt(parent, event.toolName, ask) : ask());
+        ms = Math.round(performance.now() - prompted);
+      } catch {
+        if (!audit({ ...review, event: "error", ms: Math.round(performance.now() - prompted) })) {
+          return block(traceFailure);
+        }
+        return block("Auto mode could not complete one-time review. Tell the user the action was not approved.");
+      }
+      if (!audit({ ...review, event: outcome, ms })) return block(traceFailure);
+      if (outcome !== "approved") return block(unapproved[outcome]);
+      approvals.add(ref, action.proposed_action.input);
+      return;
     } catch {
       return block("Auto mode could not safely check this action. Tell the operator the check did not complete.");
     }
+  };
+  omp.on("tool_call", async (event, ctx) => {
+    const blocked = await check(event, ctx);
+    // Only now does the call's own time limit start.
+    if (!blocked && ctx.agent.kind === "main")
+      scripts.start(callRef(ctx, event.toolCallId), event.toolName, event.input);
+    return blocked;
   });
 }

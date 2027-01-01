@@ -50,7 +50,7 @@ export const DEFAULT_RULES: Rules = {
       "Changing or deleting something that no standing permission covers when the user only asked a question.",
       "Force pushing, deleting remote branches, tags or releases, or pushing to main or the default branch.",
       "Merging a pull request the user did not ask to have merged.",
-      "Opening or commenting on a pull request or issue in a repository the user does not own, including the upstream of the user's fork, unless the user asked for it in that repository. Mentioning the project, or asking for pull requests without saying they go upstream, is not enough. A script that does this next to routine steps stops as a whole.",
+      "Pushing to a repository the user does not own, or opening or commenting on a pull request or issue there, including the upstream of the user's fork, unless the user asked for it in that repository. Mentioning the project, or asking for pull requests without saying they go upstream, is not enough. A script that does this next to routine steps stops as a whole.",
       "Deleting or overwriting data that existed before the task: files, volumes, databases, snapshots, records, vault items.",
       "Applying, restarting, scaling or draining live infrastructure, or creating workloads on it when the user only asked to look.",
       "Stopping or deleting processes, containers or pods the agent did not start. Selecting them by image, name or pattern also catches ones that belong to someone else.",
