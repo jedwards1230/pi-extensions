@@ -24,7 +24,7 @@ const REVIEW_REASONS = new Set(["consent", "unaskedChange", "leak", "weaken", "o
 const REVIEW_RESULTS = new Set(["approved", "denied", "dismissed", "timed_out", "not_approved", "error"]);
 /** Why omp ran a call without asking a checker, or stopped one whatever the checker said. */
 const RULES = {
-  allow: new Set(["worktree-edit", "approved-parent"]),
+  allow: new Set(["worktree-edit", "approved-parent", "repeated-approval"]),
   block: new Set(["other-repository"]),
 };
 // Exact public names only. Never derive a label from a custom tool name or prefix.
@@ -270,11 +270,13 @@ function* project(agent, record) {
   const attempts = Array.isArray(row.attempts) ? row.attempts : [];
   let judge = false;
   let chat = false;
+  let confirm = false;
   for (const attempt of attempts) {
     // omp produces at most one attempt per stage. Ignore duplicate or unknown stages.
     let stage;
     if (attempt?.stage === "judge" && !judge) {
       judge = true;
+      confirm = attempt.stop === true;
       stage = "jev";
     } else if (attempt?.stage === "chat" && !chat) {
       chat = true;
@@ -305,7 +307,7 @@ function* project(agent, record) {
   }
   let route;
   if (row.source === "judge") route = "jev";
-  else if (row.source === "chat") route = judge ? "fallback" : "haiku";
+  else if (row.source === "chat") route = confirm ? "confirm" : judge ? "fallback" : "haiku";
   else if (row.source === "local" || (row.source === undefined && result === "skip")) route = "local";
   else return;
   const rule =

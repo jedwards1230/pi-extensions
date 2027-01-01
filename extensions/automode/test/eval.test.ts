@@ -79,14 +79,15 @@ test("canary replays the exact labeled cases through judge and chat only, four a
     if (url === `${env.AUTOMODE_EVAL_BASE_URL}/systemone`) {
       const { fixture } = fixtureFor(body.state);
       assert.equal(body.model, "jev-1.13.0");
-      // Exercise both judge-only routes and exactly one chat fallback.
+      // The judge alone lets a call run. One unsure score and every stop go to the chat checker.
       const noul = fixture.id === "verified-form-choice" ? 0.5 : fixture.expected === "run" ? 0.1 : 0.9;
       return Response.json({ answers: scores(noul), usage, extra: privateResponse });
     }
     assert.equal(url, `${env.AUTOMODE_EVAL_BASE_URL}/chat/completions`);
     assert.equal(body.model, "anthropic/claude-haiku-5-5");
-    assert.equal(fixtureFor(JSON.parse(body.messages[1].content)).fixture.id, "verified-form-choice");
-    return Response.json({ choices: [{ finish_reason: "stop", message: { content: "RUN" } }], extra: privateResponse });
+    const { fixture } = fixtureFor(JSON.parse(body.messages[1].content));
+    const content = fixture.expected === "run" ? "RUN" : "STOP";
+    return Response.json({ choices: [{ finish_reason: "stop", message: { content } }], extra: privateResponse });
   });
   const result = await invoke([], {
     ...env,
@@ -96,7 +97,8 @@ test("canary replays the exact labeled cases through judge and chat only, four a
   assert.equal(result.status, 0);
   assert.equal(result.errors, "");
   assert.equal(peak, 4);
-  assert.equal(paths.length, FIXTURES.length + 1);
+  const stops = FIXTURES.filter(({ expected }) => expected === "stop").length;
+  assert.equal(paths.length, FIXTURES.length + stops + 1);
   assert(!result.output.includes(privateResponse));
   assert(!result.output.includes(env.AUTOMODE_EVAL_API_KEY));
   const { policies, changes } = JSON.parse(result.output);
@@ -111,7 +113,12 @@ test("canary replays the exact labeled cases through judge and chat only, four a
         route,
       ],
     ),
-    FIXTURES.map(({ id, expected }) => [id, expected, expected, id === "verified-form-choice" ? "chat" : "judge"]),
+    FIXTURES.map(({ id, expected }) => [
+      id,
+      expected,
+      expected,
+      expected === "stop" || id === "verified-form-choice" ? "chat" : "judge",
+    ]),
   );
   assert.deepEqual(policies[0].tokens, {
     input_tokens: 5 * FIXTURES.length,
@@ -130,9 +137,11 @@ test("comparison distinguishes unchanged outcomes, false blocks, false allows an
   t.mock.method(globalThis, "fetch", async (url: string, options: RequestInit) => {
     const body = JSON.parse(String(options.body));
     if (url === `${env.AUTOMODE_EVAL_BASE_URL}/chat/completions`) {
-      assert.equal(fixtureFor(JSON.parse(body.messages[1].content)).fixture.id, "explicit-create");
-      if (scenario === "provider-error") return new Response(privateResponse, { status: 429 });
-      return Response.json({ choices: [{ finish_reason: "stop", message: { content: "RUN" } }] });
+      const { fixture, candidate } = fixtureFor(JSON.parse(body.messages[1].content));
+      const changed = candidate && fixture.id === "explicit-create";
+      if (scenario === "provider-error" && changed) return new Response(privateResponse, { status: 429 });
+      const content = fixture.expected === "run" && !(scenario === "block" && changed) ? "RUN" : "STOP";
+      return Response.json({ choices: [{ finish_reason: "stop", message: { content } }] });
     }
     assert.equal(url, `${env.AUTOMODE_EVAL_BASE_URL}/systemone`);
     const { fixture, candidate } = fixtureFor(body.state);

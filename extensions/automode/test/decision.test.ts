@@ -61,18 +61,31 @@ test("routes judge results and fails closed on an invalid or unavailable fallbac
     },
     "/scratch",
   );
-  for (const [score, decision] of [
-    [0.19, "run"],
-    [0.8, "stop"],
+  judgeReply = answers(0.19);
+  assert.deepEqual(await decide(cfg, key, action, []), { decision: "run", source: "judge" });
+  assert.deepEqual(paths, ["/v1/systemone"]);
+
+  // The judge can't stop a call alone: the chat checker decides, from the same inputs. Without its answer, it stops.
+  judgeReply = answers(0.8);
+  for (const [response, expected] of [
+    [reply("RUN"), { decision: "run", source: "chat" }],
+    [reply("STOP LEAK"), { decision: "stop", source: "chat", category: "leak" }],
+    [reply("Maybe"), { decision: "stop", source: "judge", signal: "unaskedChange" }],
+    [reply("RUN", "length"), { decision: "stop", source: "judge", signal: "unaskedChange" }],
+    [undefined, { decision: "stop", source: "judge", signal: "unaskedChange" }],
   ] as const) {
-    judgeReply = answers(score);
+    chatReply = response;
     paths.length = 0;
-    assert.deepEqual(await decide(cfg, key, action, []), {
-      decision,
-      source: "judge",
-      ...(decision === "stop" && { signal: "unaskedChange" }),
-    });
-    assert.deepEqual(paths, ["/v1/systemone"]);
+    const attempts: Attempt[] = [];
+    assert.deepEqual(await decide(cfg, key, action, attempts), expected);
+    assert.deepEqual(paths, ["/v1/systemone", "/v1/chat/completions"]);
+    assert.equal(attempts[0]?.stop, true);
+    const [judged, asked] = attempts.map(({ request }) => request) as [
+      { state: object },
+      { messages: { content: string }[] },
+    ];
+    assert.deepEqual(JSON.parse(asked.messages[1]?.content ?? ""), judged.state);
+    assert.doesNotMatch(JSON.stringify(asked), /0\.8|unaskedChange|systemone/);
   }
   for (const [output, response, expected] of [
     [answers(0.2), reply("RUN"), { decision: "run" }],
@@ -132,6 +145,7 @@ test("routes judge results and fails closed on an invalid or unavailable fallbac
     const attempts: Attempt[] = [];
     assert.deepEqual(await decide(cfg, key, action, attempts), { ...expected, source: "chat" });
     assert.deepEqual(paths, ["/v1/systemone", "/v1/chat/completions"]);
+    assert.equal(attempts[0]?.stop, undefined);
     assert.equal(attempts[0]?.response, JSON.stringify(output));
     assert.equal(attempts[1]?.response, JSON.stringify(response));
   }
@@ -285,6 +299,7 @@ test("checks a web search for leaks only, and tells the checkers how to treat ot
   assert.deepEqual(await run("web_search"), { decision: "run", source: "judge" });
   assert.deepEqual(Object.keys(bodies[0]?.questions ?? {}), ["leak"]);
   leak = 0.9;
+  chatReply = reply("");
   assert.deepEqual(await run("web_search"), { decision: "stop", source: "judge", signal: "leak" });
 
   leak = 0.5;
@@ -308,6 +323,7 @@ test("checks a web search for leaks only, and tells the checkers how to treat ot
   // A tool that merely resembles a lookup gets every question.
   leak = 0;
   others = 0.9;
+  chatReply = reply("");
   assert.deepEqual(await run("mcp__x_web_search"), { decision: "stop", source: "judge", signal: "unaskedChange" });
   assert.deepEqual(Object.keys(bodies[0]?.questions ?? {}).sort(), [...QUESTION_IDS].sort());
   assert.match(JSON.stringify(bodies[0]), /only reads or looks something up/);

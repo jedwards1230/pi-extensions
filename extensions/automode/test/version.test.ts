@@ -135,6 +135,7 @@ test("the hashed prompts and rules hold all fixed text sent to the checkers", as
         assistant_proposal_for_latest_user_reply: { text: "x", truncated: false },
         user_form_selection: { context: "x", question: "x", answer: "x" },
         delegated_task: "x",
+        automatic_notice: "x",
       },
     ],
     [lookupTool, {}],
