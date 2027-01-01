@@ -105,6 +105,7 @@ function userSession(agent: Context["agent"], own: SessionState): SessionState |
 
 interface OmpExtension {
   appendEntry(customType: string, data: unknown): void;
+  getAllTools?(): readonly { name: string; sourceInfo: { source: string; path: string } }[];
   on<K extends keyof Events>(
     event: K,
     handler: (event: Events[K], ctx: Context) => undefined | Promise<{ block: true; reason: string } | undefined>,
@@ -423,6 +424,11 @@ function stopReason(
   return `${reason}${missingContext}${canReview ? "" : ` ${next}`}`;
 }
 
+function heartbeatId(value: unknown): string | undefined {
+  const id = (value as { id?: unknown } | undefined)?.id;
+  return typeof id === "string" && id !== "" ? id : undefined;
+}
+
 const extension = releaseCommit(import.meta.url);
 const traceFailure =
   "Auto mode could not safely write its decision trace. Ask the operator to check the trace directory and permissions.";
@@ -459,6 +465,16 @@ export default function (omp: OmpExtension): void {
     }
   };
   const sessions = new Map<string, SessionState>();
+  const paseoAgentId = process.env.PASEO_AGENT_ID;
+  let heartbeats: { sessionId: string; ids: Set<string> } | undefined;
+
+  // OMP labels RPC-registered host tools as SDK tools, unlike MCP or extension tools.
+  const isNativeHeartbeatTool = (name: string) =>
+    omp
+      .getAllTools?.()
+      .some(
+        (tool) => tool.name === name && tool.sourceInfo.source === "sdk" && tool.sourceInfo.path === `<sdk:${name}>`,
+      );
   const session = (ctx: Context) => {
     const id = ctx.sessionManager.getSessionId();
     const found = sessions.get(id);
@@ -475,6 +491,7 @@ export default function (omp: OmpExtension): void {
 
   omp.on("session_start", (_event, ctx) => {
     if (ctx.agent.kind !== "main") return;
+    heartbeats = undefined;
     const state = session(ctx);
     state.messages = restoreDirectMessages(ctx, context);
   });
@@ -594,6 +611,7 @@ export default function (omp: OmpExtension): void {
     }
   });
   const clearSession = (_event: unknown, ctx: Context): undefined => {
+    if (ctx.agent.kind === "main") heartbeats = undefined;
     const id = ctx.sessionManager.getSessionId();
     const agentId = ctx.agent.id;
     const entry = agentId === undefined ? undefined : agents.get(agentId);
@@ -615,6 +633,39 @@ export default function (omp: OmpExtension): void {
   omp.on("session_shutdown", clearSession);
   omp.on("tool_result", (event, ctx) => {
     const state = session(ctx);
+    if (
+      paseoAgentId &&
+      ctx.agent.kind === "main" &&
+      event.parentToolCallId === undefined &&
+      !event.isError &&
+      (event.toolName === "create_heartbeat" || event.toolName === "delete_heartbeat") &&
+      isNativeHeartbeatTool(event.toolName)
+    ) {
+      const details = event.details as
+        | { name?: unknown; created?: unknown; target?: { type?: unknown; agentId?: unknown }; success?: unknown }
+        | undefined;
+      const sessionId = ctx.sessionManager.getSessionId();
+      if (
+        event.toolName === "create_heartbeat" &&
+        details?.target?.type === "agent" &&
+        details.target.agentId === paseoAgentId &&
+        // Older Paseo versions report no creation flag; only their unnamed creates always get a fresh ID.
+        (details.created === true || (details.name === null && !Object.hasOwn(details, "created")))
+      ) {
+        const id = heartbeatId(details);
+        if (id !== undefined) {
+          if (heartbeats?.sessionId !== sessionId) heartbeats = { sessionId, ids: new Set() };
+          heartbeats.ids.add(id);
+        }
+      } else if (
+        event.toolName === "delete_heartbeat" &&
+        details?.success === true &&
+        heartbeats?.sessionId === sessionId
+      ) {
+        const id = heartbeatId(event.input);
+        if (id !== undefined) heartbeats.ids.delete(id);
+      }
+    }
     // A call with a parent came from a script, which can define its own "ask".
     if (event.toolName === "ask" && !event.parentToolCallId && ctx.agent.kind === "main") {
       state.formSelection =
@@ -674,6 +725,13 @@ export default function (omp: OmpExtension): void {
       const attempts: Attempt[] = [];
       const state = session(ctx);
       const user = userSession(ctx.agent, state);
+      const heartbeat =
+        ctx.agent.kind === "main" &&
+        event.parentToolCallId === undefined &&
+        event.toolName === "delete_heartbeat" &&
+        heartbeats?.sessionId === identity.session
+          ? heartbeatId(event.input)
+          : undefined;
       const action: ActionState = {
         working_directory: ctx.cwd,
         user_messages_oldest_first: user ? [...user.messages] : [],
@@ -683,6 +741,9 @@ export default function (omp: OmpExtension): void {
             assistant_proposal_for_latest_user_reply: state.pairedProposal,
           }),
         ...(ctx.agent.kind === "sub" && { delegated_task: clip(state.task ?? "", context.delegatedTaskChars) }),
+        ...(heartbeat !== undefined &&
+          heartbeats?.ids.has(heartbeat) &&
+          isNativeHeartbeatTool(event.toolName) && { same_session_heartbeat_cleanup: true }),
         earlier_tool_calls: [...state.previous],
         proposed_action: { tool: event.toolName, input: event.input },
       };

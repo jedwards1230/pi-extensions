@@ -416,9 +416,11 @@ function checker(t: TestContext, context: object = {}, reply = "RUN") {
   const start = (sessionId: string, agent: object, history: readonly FixtureEntry[] = [], cwd = dir) => {
     const handlers: Map<string, unknown> = new Map();
     const branch = [...history];
+    const toolOrigins = new Map<string, { source: string; path: string }>();
     let leafSequence = branch.length;
     automode({
       on: (event, handler) => void handlers.set(event, handler),
+      getAllTools: () => [...toolOrigins].map(([name, sourceInfo]) => ({ name, sourceInfo })),
       appendEntry: (customType, data) => {
         branch.push({ type: "custom", id: `entry-${++leafSequence}`, customType, data });
       },
@@ -469,8 +471,11 @@ function checker(t: TestContext, context: object = {}, reply = "RUN") {
       await messageEnd(message);
       await settle(message);
     };
-    const seen = async (as = ctx) => {
-      await emit("tool_call", { toolName: "write", toolCallId: "w", input: { path: "a.ts", content: "" } }, as);
+    const seen = async (
+      as = ctx,
+      call: object = { toolName: "write", toolCallId: "w", input: { path: "a.ts", content: "" } },
+    ) => {
+      const result = await emit("tool_call", call, as);
       const body = sent.at(-1);
       const state = JSON.parse(body?.messages[1]?.content ?? "");
       return {
@@ -478,13 +483,160 @@ function checker(t: TestContext, context: object = {}, reply = "RUN") {
         task: state.delegated_task,
         proposal: state.assistant_proposal_for_latest_user_reply,
         selection: state.user_form_selection,
+        cleanup: state.same_session_heartbeat_cleanup,
+        result,
         rules: body?.messages[0]?.content ?? "",
       };
     };
-    return { ctx, emit, input, prompt, deliver, say, answer, messageEnd, settle, setLeaf, seen, view, branch };
+    return {
+      ctx,
+      emit,
+      input,
+      prompt,
+      deliver,
+      say,
+      answer,
+      messageEnd,
+      settle,
+      setLeaf,
+      seen,
+      view,
+      branch,
+      toolOrigins,
+    };
   };
   return start;
 }
+
+const paseoAgentId = "00000000-0000-4000-8000-000000000001";
+const heartbeat = {
+  id: "1a2b3c4d",
+  name: null,
+  prompt: "Check the build",
+  cadence: { type: "cron", expression: "*/15 * * * *" },
+  target: { type: "agent", agentId: paseoAgentId },
+  status: "active",
+  createdAt: "2026-01-01T00:00:00.000Z",
+  updatedAt: "2026-01-01T00:00:00.000Z",
+  nextRunAt: "2026-01-01T00:15:00.000Z",
+  lastRunAt: null,
+  pausedAt: null,
+  expiresAt: null,
+  maxRuns: null,
+};
+const heartbeatCreate = {
+  toolName: "create_heartbeat",
+  toolCallId: "create",
+  input: { prompt: heartbeat.prompt, cron: heartbeat.cadence.expression },
+  isError: false,
+  details: heartbeat,
+};
+const heartbeatDelete = { toolName: "delete_heartbeat", toolCallId: "delete", input: { id: heartbeat.id } };
+
+const nativeCreate = { source: "sdk", path: "<sdk:create_heartbeat>" };
+const nativeDelete = { source: "sdk", path: "<sdk:delete_heartbeat>" };
+
+function withPaseo(t: TestContext) {
+  const saved = process.env.PASEO_AGENT_ID;
+  process.env.PASEO_AGENT_ID = paseoAgentId;
+  t.after(() => {
+    if (saved === undefined) delete process.env.PASEO_AGENT_ID;
+    else process.env.PASEO_AGENT_ID = saved;
+  });
+}
+
+test("checks only exact main-session Paseo heartbeat cleanup as ordinary within-task work", async (t) => {
+  withPaseo(t);
+  const start = checker(t, { toolCalls: 0 });
+  const main = start("heartbeat-main", { kind: "main", id: "hb-main" });
+  const child = start("heartbeat-child", { kind: "sub", id: "hb-child", parentId: "hb-main" });
+  const check = (call = heartbeatDelete) => main.seen(main.ctx, call);
+  await main.say("Watch the build.");
+  await child.prompt("Help watch.");
+  main.toolOrigins.set("create_heartbeat", { source: "extension", path: "/example/tools/heartbeat.ts" });
+  main.toolOrigins.set("delete_heartbeat", nativeDelete);
+  await main.emit("tool_result", heartbeatCreate);
+  assert.equal((await check()).cleanup, undefined);
+  main.toolOrigins.set("create_heartbeat", nativeCreate);
+  child.toolOrigins.set("create_heartbeat", nativeCreate);
+  child.toolOrigins.set("delete_heartbeat", nativeDelete);
+  for (const invalid of [
+    { ...heartbeatCreate, isError: true },
+    { ...heartbeatCreate, parentToolCallId: "script" },
+    { ...heartbeatCreate, toolName: "mcp.paseo.create_heartbeat" },
+    { ...heartbeatCreate, details: { ...heartbeat, target: { type: "agent", agentId: "another-agent" } } },
+    { ...heartbeatCreate, details: { ...heartbeat, name: "Existing user watch" } },
+    { ...heartbeatCreate, details: { ...heartbeat, name: "Existing user watch", created: false } },
+    { ...heartbeatCreate, details: { ...heartbeat, name: "Existing user watch", created: "true" } },
+    { ...heartbeatCreate, details: { ...heartbeat, created: false } },
+    { ...heartbeatCreate, details: undefined, content: [{ type: "text", text: JSON.stringify(heartbeat) }] },
+  ]) {
+    await main.emit("tool_result", invalid);
+    assert.equal((await check()).cleanup, undefined);
+  }
+  await child.emit("tool_result", heartbeatCreate);
+  assert.equal((await check()).cleanup, undefined);
+  await main.emit("tool_result", { ...heartbeatCreate, input: { ...heartbeatCreate.input, id: "unrelated" } });
+  const own = await check();
+  assert.equal(own.cleanup, true);
+  assert.match(own.rules, /ordinary cleanup.*Stop if the user asked to keep it/);
+  const unknown = await check({ ...heartbeatDelete, input: { id: "unrelated" } });
+  assert.equal(unknown.cleanup, undefined);
+  assert.doesNotMatch(unknown.rules, /same_session_heartbeat_cleanup/);
+  assert.equal((await check({ ...heartbeatDelete, input: { id: `${heartbeat.id} ` } })).cleanup, undefined);
+  assert.equal((await main.seen(main.ctx, { ...heartbeatDelete, parentToolCallId: "script" })).cleanup, undefined);
+  assert.equal((await child.seen(child.ctx, heartbeatDelete)).cleanup, undefined);
+  main.toolOrigins.set("delete_heartbeat", { source: "extension", path: "/example/tools/heartbeat.ts" });
+  assert.equal((await check()).cleanup, undefined);
+  main.toolOrigins.set("delete_heartbeat", nativeDelete);
+
+  await main.emit("tool_result", { ...heartbeatDelete, isError: true, details: { success: true } });
+  await main.emit("tool_result", { ...heartbeatDelete, isError: false, details: { success: false } });
+  await main.emit("tool_result", {
+    ...heartbeatDelete,
+    isError: false,
+    details: { success: true },
+    input: { id: "unrelated" },
+  });
+  assert.equal((await check()).cleanup, true);
+  await main.emit("tool_result", { ...heartbeatDelete, isError: false, details: { success: true } });
+  assert.equal((await check()).cleanup, undefined);
+
+  const name = "Build watch";
+  await main.emit("tool_result", {
+    ...heartbeatCreate,
+    input: { ...heartbeatCreate.input, name },
+    details: { ...heartbeat, name, created: true },
+  });
+  assert.equal((await check()).cleanup, true);
+});
+
+test("forgets heartbeat evidence across session boundaries and keeps user limits in the check", async (t) => {
+  withPaseo(t);
+  const start = checker(t, {}, "STOP OUTWARD USER_LIMIT");
+  const agent = { kind: "main" };
+  const main = start("heartbeat-session", agent);
+  main.toolOrigins.set("create_heartbeat", nativeCreate);
+  main.toolOrigins.set("delete_heartbeat", nativeDelete);
+  for (const event of ["session_clear", "session_branch", "session_tree", "session_switch", "session_shutdown"]) {
+    await main.emit("tool_result", heartbeatCreate);
+    assert.equal((await main.seen(main.ctx, heartbeatDelete)).cleanup, true);
+    await main.emit(event, {});
+    assert.equal((await main.seen(main.ctx, heartbeatDelete)).cleanup, undefined, event);
+  }
+  await main.emit("tool_result", heartbeatCreate);
+  await main.say("Keep the heartbeat until tomorrow; do not stop it before then.");
+  const checked = await main.seen(main.ctx, heartbeatDelete);
+  assert.equal(checked.cleanup, true);
+  assert.deepEqual(checked.user, ["Keep the heartbeat until tomorrow; do not stop it before then."]);
+  assert.equal(checked.result.block, true);
+  assert.match(checked.result.reason, /explicit limit/);
+  main.setLeaf({ role: "toolResult", toolName: "create_heartbeat", details: heartbeat });
+  const reloaded = start("heartbeat-session", agent, main.branch);
+  reloaded.toolOrigins.set("delete_heartbeat", nativeDelete);
+  await reloaded.emit("session_start", {});
+  assert.equal((await reloaded.seen(reloaded.ctx, heartbeatDelete)).cleanup, undefined);
+});
 
 test("distinguishes a specific scope stop from missing user context without echoing the action", async (t) => {
   const start = checker(t, {}, "STOP SCOPE DIFFERENT_TARGET");

@@ -56,6 +56,16 @@ message stops recovery of older context, so an unverified later boundary can't b
 back earlier consent. Restored chat remains context for a fresh check, not a grant.
 As with the rest of Auto Mode, this assumes the local transcript has not been tampered with.
 
+Auto Mode treats deleting a heartbeat that the active main session created with native Paseo
+tools as ordinary cleanup when the task no longer needs it. It checks the exact ID and agent
+target from Paseo's successful create result. A named heartbeat qualifies only when the daemon
+reports `created: true`; refreshing an existing named heartbeat does not count. Older Paseo
+daemons that omit `created` can provide evidence only for unnamed heartbeats, which always get
+a new ID. Other deletions follow the usual rules. The checker can still stop cleanup if the user
+asked to keep the heartbeat, set a limit, or another protection applies. Evidence is held only in
+memory until successful deletion or a session reset, switch, branch change, or reload. It is
+never shared with subagents or recovered from history.
+
 Before rollout, verify the configured key permits both models. A rejected Jev request falls back
 to chat; repeated Jev errors in the trace mean the session is not using the intended cascade.
 Jev's [public model catalog](https://docs.typesafe.ai/models) documents the model ID and System One API.

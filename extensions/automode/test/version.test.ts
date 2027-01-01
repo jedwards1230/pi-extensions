@@ -138,10 +138,11 @@ test("the hashed prompts and rules hold all fixed text sent to the checkers", as
       },
     ],
     [lookupTool, {}],
+    ["delete_heartbeat", { same_session_heartbeat_cleanup: true }],
   ] as const) {
     await decide(config, "synthetic-check-key", { ...action, ...extra, proposed_action: { tool, input: {} } }, []);
   }
-  assert.equal(sent.length, 7);
+  assert.equal(sent.length, 12);
 
   const { questions, ...guidance } = PROMPTS;
   const known = [...Object.values(questions), ...Object.values(guidance)];
