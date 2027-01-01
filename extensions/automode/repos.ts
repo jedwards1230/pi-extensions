@@ -12,7 +12,14 @@ const READS = new Set(
 );
 /** Steps that change nothing by themselves, so they can stand next to a write. */
 const NEUTRAL = new Set(["cd", "set", "true", ":", "echo", "cat", "head", "tail", "grep", "jq"]);
-const WRITE_FLAG = /^(?:-[dfF]|--(?:data|field|raw-field|input|json|form)\b)/;
+/** Flags that send a body, or name the method. curl's short flags can be joined, and its -f means something else. */
+const HTTP = {
+  gh: { body: /^(?:-[fF]|--(?:field|raw-field|input)\b)/, method: /^(?:-X=?|--method(?:=|$))/ },
+  curl: {
+    body: /^(?:-[a-zA-Z]*[dFT]|--(?:data|json|form|upload-file)\b)/,
+    method: /^(?:-[a-zA-Z]*X|--request(?:=|$))/,
+  },
+};
 /** What can stand in front of a program without being the program. */
 const PREFIX = /^(?:\w+=.*|[!{]|do|then|else|if|while|until|time|command|exec|env|sudo|nohup)$/s;
 const NAME = /^[\w.-]+$/;
@@ -129,11 +136,10 @@ const fromUrl = (text: string) => {
 };
 
 /** The target of an HTTP call through `gh api` or `curl`, unless it's a plain GET. */
-function httpTarget(words: readonly string[]): string | undefined {
-  const at = words.findIndex((word) => /^(?:-X|--request|--method)(?:=|$|[A-Z])/.test(word));
-  const flag = words[at] ?? "";
-  const method = at < 0 ? undefined : (/^(?:-X|--\w+=)(\w+)$/.exec(flag)?.[1] ?? words[at + 1]);
-  const writes = method === undefined ? words.some((word) => WRITE_FLAG.test(word)) : !/^(?:GET|HEAD)$/i.test(method);
+function httpTarget(words: readonly string[], flags: (typeof HTTP)["gh"]): string | undefined {
+  const at = words.findIndex((word) => flags.method.test(word));
+  const method = at < 0 ? undefined : words[at]?.replace(flags.method, "") || words[at + 1];
+  const writes = method === undefined ? words.some((word) => flags.body.test(word)) : !/^(?:GET|HEAD)$/i.test(method);
   return writes ? words.map(fromUrl).find(Boolean) : undefined;
 }
 
@@ -149,7 +155,7 @@ function stepTarget(step: readonly string[]): string | undefined {
           .map(fromUrl)
           .find(Boolean);
   }
-  if (program === "curl") return httpTarget(words);
+  if (program === "curl") return httpTarget(words, HTTP.curl);
   if (program !== "gh") return;
   let chosen = step
     .slice(0, start)
@@ -163,7 +169,7 @@ function stepTarget(step: readonly string[]): string | undefined {
     else rest.push(word);
   }
   const [group, verb, ...others] = rest;
-  if (group === "api") return httpTarget(rest);
+  if (group === "api") return httpTarget(rest, HTTP.gh);
   if (!group || !verb || READS.has(verb)) return;
   // A pull request or issue can be given by its URL. `gh repo` takes the repository itself as an argument.
   const argument = others.find((word) => (group === "repo" ? fromSlug(word) : fromUrl(word)));
