@@ -1,0 +1,37 @@
+name: Auto Mode policy eval (advisory)
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+concurrency:
+  group: automode-policy-eval
+
+jobs:
+  canary:
+    name: Live canary (advisory)
+    if: github.repository == 'jedwards1230/pi-extensions' && github.ref == 'refs/heads/main' && github.event.repository.default_branch == 'main'
+    runs-on: ubuntu-latest
+    environment: automode-policy-eval
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - name: Replay checked-in synthetic fixtures
+        env:
+          AUTOMODE_EVAL_BASE_URL: ${{ secrets.AUTOMODE_EVAL_BASE_URL }}
+          AUTOMODE_EVAL_API_KEY: ${{ secrets.AUTOMODE_EVAL_API_KEY }}
+          AUTOMODE_EVAL_JUDGE_MODEL: ${{ vars.AUTOMODE_EVAL_JUDGE_MODEL }}
+          AUTOMODE_EVAL_CHAT_MODEL: ${{ vars.AUTOMODE_EVAL_CHAT_MODEL }}
+        run: |
+          if [[ -z "$AUTOMODE_EVAL_BASE_URL" || -z "$AUTOMODE_EVAL_API_KEY" ]]; then
+            echo '::error::Set AUTOMODE_EVAL_BASE_URL and AUTOMODE_EVAL_API_KEY as secrets in the main-only automode-policy-eval environment.'
+            exit 1
+          fi
+          node extensions/automode/eval.ts

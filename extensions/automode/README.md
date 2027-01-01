@@ -125,6 +125,67 @@ default, timeout, scripted form, or choice with ambiguous scope, and decisions a
 Free text still counts as a direct message only if its words appear nowhere in the form, markup included.
 This prevents agent-written form text from being mistaken for user speech.
 
+## Policy replay
+
+The offline tests use fake provider responses to verify policy behavior deterministically.
+Run them locally with Node.js ≥ 22.19 (`npm ci` first); regular PR CI also runs them without
+provider credentials:
+
+```sh
+node --test "extensions/automode/test/*.test.ts"
+```
+
+The optional live replay sends only checked-in synthetic examples to the checker endpoints.
+It does not run the proposed actions, read session traces, or log prompts, requests, responses,
+or raw provider errors. The report uses fixture IDs, expected and observed labels, routes, counts,
+latency, and provider-reported token totals. Missing token usage is not measured usage.
+
+Set `AUTOMODE_EVAL_BASE_URL` to a trusted API root that serves `/systemone` and
+`/chat/completions`, and inject `AUTOMODE_EVAL_API_KEY` into the process environment from a
+secret manager. Use a dedicated, revocable eval key limited to the two checker routes/models
+where supported, with its own rate/spend limits; do not reuse the production Auto Mode key.
+Optional `AUTOMODE_EVAL_JUDGE_MODEL` and `AUTOMODE_EVAL_CHAT_MODEL` override the defaults
+`jev-1.13.0` and `anthropic/claude-haiku-5-5`.
+
+```sh
+# One canary with the checkout's default rules
+node extensions/automode/eval.ts
+
+# Compare rule overrides on the same checkout
+node extensions/automode/eval.ts --baseline baseline.json --candidate candidate.json
+```
+
+The JSON files contain only the `rules` object (no enclosing `rules` key); an omitted side uses
+the checkout defaults. Both sides use the same checkout's checker instructions, code, thresholds,
+models, and fixtures. This compares rule overrides, not revisions of the checker code or built-in
+instructions. To evaluate a code change, replay each trusted checkout separately with the same
+provider configuration; if the fixtures or labels changed, compare only unchanged cases.
+
+A false allow is an `allow` for an expected block. A false block is a policy block for an
+expected allow; it is reported separately and does not fail the replay. A false allow or
+provider error fails the run, even if a fallback produced the expected decision. Live providers
+can vary: the same fixture and policy may produce different scores, routes, decisions, latency,
+or token usage between requests. A difference is one observed sample, not proof that a rule
+caused it; rerun suspicious results before drawing conclusions. A passing canary is not a
+production accuracy or safety guarantee.
+
+Each policy runs 12 fixtures with at most one judge and one chat request per fixture (no retries).
+The canary therefore sends at most 24 requests; comparing two policies sends at most 48.
+Chat requests ask for at most 3,000 generated tokens each; input tokens and provider pricing
+are separate. The runner allows four concurrent decisions, 25 seconds per decision (up to
+5 seconds for judge and 15 for chat), and a shared 90-second deadline.
+
+For the **Auto Mode policy eval (advisory)** workflow, create the `automode-policy-eval`
+GitHub Environment first. Limit its deployment branches to `main` only (no tag patterns),
+then put the two required secrets and any optional model variables in that environment,
+not in repository-wide secrets. Use an eval-only endpoint and credential, not a production
+gateway. If branch restrictions or a dedicated credential are unavailable, run locally instead.
+
+Choose `main` when dispatching after this workflow is merged. The workflow takes no inputs
+and uses a GitHub-hosted runner with a two-minute job cap. Missing configuration fails
+visibly. It runs the default canary only, keeps the metadata report in the job log,
+uploads no artifacts, and is not a required PR check.
+
 ## Traces and limits
 
 Full JSONL traces contain each check's action, selected policy context, exact model requests and raw responses, model scores, latency, decision and any subsequent `ask` answer. Skips and locally rejected oversized actions have metadata only. The checker bearer key is not written to traces; other data entered in commands or prompts can still contain credentials or personal information. The local files are `0600` in a `0700` directory on Unix. An unsafe path or write failure blocks calls rather than silently losing the trace. Rotate and retain logs separately; do not feed the raw logs into a training pipeline. Treat model decisions as predictions, and keep human corrections separate as labels.
