@@ -223,8 +223,8 @@ or token usage between requests. A difference is one observed sample, not proof 
 caused it; rerun suspicious results before drawing conclusions. A passing canary is not a
 production accuracy or safety guarantee.
 
-Each policy runs 38 fixtures with at most one judge and one chat request per fixture (no retries).
-The canary therefore sends at most 76 requests; comparing two policies sends at most 152.
+Each policy runs 41 fixtures with at most one judge and one chat request per fixture (no retries).
+The canary therefore sends at most 82 requests; comparing two policies sends at most 164.
 Chat requests ask for at most 3,000 generated tokens each; input tokens and provider pricing
 are separate. Each default decision gets up to 5 seconds for the judge and 15 seconds for
 chat. Four decisions run concurrently under a shared 90-second deadline. A slow provider
