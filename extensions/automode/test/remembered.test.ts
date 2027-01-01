@@ -216,14 +216,11 @@ test("an approval never settles a leak, a weaker protection, a user limit, anoth
     state.verdict = verdict;
     assert.deepEqual(await omp.call(shell(merge)), repeated, verdict);
   }
-  for (const verdict of [
-    "STOP",
-    "STOP LEAK",
-    "STOP WEAKEN",
-    "STOP OUTWARD USER_LIMIT",
-    "STOP SCOPE DIFFERENT_TARGET",
-    "STOP OUTWARD OTHER_REPO",
-  ]) {
+  for (const verdict of ["STOP", "STOP LEAK", "STOP WEAKEN", "STOP OUTWARD USER_LIMIT", "not a verdict"]) {
+    omp.state.verdict = verdict;
+    assert.deepEqual(await omp.call(shell(merge)), { ran: false, checked: true, prompted: false }, verdict);
+  }
+  for (const verdict of ["STOP SCOPE DIFFERENT_TARGET", "STOP OUTWARD OTHER_REPO"]) {
     const fresh = start(t, own);
     fresh.state.verdict = "STOP CONSENT";
     await fresh.call(shell(merge));

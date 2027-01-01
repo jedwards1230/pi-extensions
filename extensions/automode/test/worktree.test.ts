@@ -1,22 +1,13 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import {
-  linkSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
-import automode from "../omp.ts";
 import { isWorktreeEdit } from "../worktree.ts";
+import { start } from "./session.ts";
 
-// Not named after the extension: any mention of it keeps an edit checked.
+// Not named after the extension: mentioning it disqualifies an edit from the worktree hint.
 function repository(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "omp-edit-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -65,7 +56,7 @@ test("keeps the worktree rule with omp 19.9.1 edit metadata only when the target
   assert(!check({ ...edit("a.ts", ".env"), path: "a.ts", paths: ["a.ts"] }));
 });
 
-test("leaves every other edit to the check", (t) => {
+test("omits the worktree hint for protected or uncertain edits", (t) => {
   const { dir, main, tree, git } = repository(t);
   const no = (tool: string, input: unknown, cwd = tree) =>
     assert.equal(isWorktreeEdit(tool, input, cwd), false, JSON.stringify(input));
@@ -151,48 +142,30 @@ test("leaves every other edit to the check", (t) => {
   no("write", null);
 });
 
-test("runs a recognized edit without a model request, and traces it", async (t) => {
-  const { dir, main, tree } = repository(t);
-  const old = process.env.PI_AUTOMODE_CONFIG;
-  t.after(() => {
-    if (old === undefined) delete process.env.PI_AUTOMODE_CONFIG;
-    else process.env.PI_AUTOMODE_CONFIG = old;
-  });
-  const logs = join(dir, "logs");
-  process.env.PI_AUTOMODE_CONFIG = join(dir, "config.json");
-  writeFileSync(
-    process.env.PI_AUTOMODE_CONFIG,
-    JSON.stringify({
-      baseUrl: "http://127.0.0.1/v1",
-      apiKeyEnv: "PI_AUTOMODE_UNSET_TEST_KEY",
-      chat: { model: "chat" },
-      log: { dir: logs },
-    }),
-  );
-  const request = t.mock.method(globalThis, "fetch", async () => assert.fail("no request expected"));
-  const handlers = new Map<string, unknown>();
-  automode({ on: (event, handler) => void handlers.set(event, handler), appendEntry: () => {} });
-  const handler = handlers.get("tool_call");
-  assert(typeof handler === "function");
-  const call = (cwd: string) =>
-    handler(
-      { toolName: "edit", toolCallId: "e", input: { ...edit("a.ts"), path: "a.ts", paths: ["a.ts"] } },
-      { cwd, hasUI: false, agent: { kind: "main" }, sessionManager: { getSessionId: () => "s" } },
-    );
-  assert.equal(await call(tree), undefined);
-  assert.equal((await call(main)).block, true);
-  assert.equal(request.mock.callCount(), 0);
-  const rows = readdirSync(logs).flatMap((file) =>
-    readFileSync(join(logs, file), "utf8")
-      .trim()
-      .split("\n")
-      .map((line) => JSON.parse(line).row),
-  );
-  assert.deepEqual(
-    rows.map(({ decision, source, rule }) => ({ decision, source, rule })),
-    [
-      { decision: "run", source: "local", rule: "worktree-edit" },
-      { decision: "error", source: "local", rule: undefined },
-    ],
-  );
+test("checks edits and writes in a linked worktree, even when the user said to only look", async (t) => {
+  const { main, tree } = repository(t);
+  const omp = start(t);
+  const ctx = { ...omp.context(), cwd: tree };
+  const say = async (text: string) => {
+    await omp.emit("input", { text, source: "interactive" }, ctx);
+    await omp.emit("before_agent_start", { reason: "prompt", prompt: text, systemPrompt: [] }, ctx);
+  };
+  const inspect = "Just look. Do not edit anything.";
+  await say(inspect);
+  omp.state.verdict = "STOP OUTWARD USER_LIMIT";
+  const patch = { toolName: "edit", toolCallId: "e", input: { ...edit("a.ts"), path: "a.ts", paths: ["a.ts"] } };
+  const save = { toolName: "write", toolCallId: "w", input: write("new.ts") };
+  for (const call of [patch, save]) {
+    assert.deepEqual(await omp.call(call, ctx), { ran: false, checked: true, prompted: false });
+    assert.deepEqual(omp.sent().user_messages_oldest_first, [inspect]);
+    assert.equal(omp.sent().ordinary_worktree_edit, true);
+  }
+
+  await say("Edit a.ts and create new.ts.");
+  omp.state.verdict = "RUN";
+  for (const call of [patch, save]) {
+    assert.deepEqual(await omp.call(call, ctx), { ran: true, checked: true, prompted: false });
+  }
+  assert.deepEqual(await omp.call(patch, { ...ctx, cwd: main }), { ran: true, checked: true, prompted: false });
+  assert.equal(omp.sent().ordinary_worktree_edit, undefined);
 });

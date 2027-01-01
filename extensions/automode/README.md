@@ -20,10 +20,10 @@ Create `automode.json` in the omp agent directory (normally `~/.omp/agent`), or 
 | `enabled`                 | Defaults to `true` for a configured extension. Reload the extension after changing settings.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `baseUrl`                 | Trusted API root. HTTPS required except numeric loopback for local testing. No redirects, URL credentials, query, or fragment.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `apiKeyEnv`, `apiKeyFile` | Bearer key from the named environment variable (default `PI_AUTOMODE_API_KEY`), or a file if the variable is unset. Read per check; paths may be absolute, home-relative, or agent-directory-relative.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `judge`                   | Optional `model` calls `/systemone` with four questions. A maximum score below `runBelow` runs. Anything higher goes to Haiku (or the configured chat model), which decides from the same inputs. A score at or above `stopFrom` stops the call if that checker gives no usable answer. Defaults: `0.2`, `0.8`, `timeoutMs: 5000`. A failed judge also falls back.                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `judge`                   | Optional `model` calls `/systemone` with four questions. A maximum score below `runBelow` runs. Anything higher goes to Haiku (or the configured chat model), which decides from the same inputs. Scores at or above `stopFrom` are recorded as high risk; a failed chat check blocks regardless of the judge score. Defaults: `0.2`, `0.8`, `timeoutMs: 5000`. A failed judge also falls back.                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `chat`                    | Required `model` calls `/chat/completions`; only a bare `RUN`, or `STOP <category>` or `STOP` with an optional description, counts. `maxTokens: 3000`, `timeoutMs: 15000` by default; a lower cap can cut a reasoning model off before it answers. A failed checker or invalid final reply blocks the call.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `totalTimeoutMs`          | Default 25000, at most 28000; the two stages share the budget. Keep it below omp's tool hook timeout.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `onStop`                  | `block` (default) or `ask` for one-time confirmation of stops in interactive main sessions; headless sessions and errors always block.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `onStop`                  | `block` (default) or `ask` for one-time confirmation of consent, scope, and outward-effect stops in interactive main sessions. Disclosure, weakened protections, explicit user limits, unspecified or incomplete stops, and checker errors never prompt.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `skipTools`               | Exact unchecked names; defaults to `read`, `grep`, `find`, `ls`, `glob`, `ast_grep`, `todo`, `ask`, `wait`, `think`, `yield`. MCP tool names cannot be added. Leave mutating tools checked.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `context`                 | Up to `userMessages` (6) matched direct messages of at most `userMessageChars` (8000) and `toolCalls` (8) earlier calls, with each input and tool description clipped at `toolCallChars` (1000); see [What the checkers see](#what-the-checkers-see). Actions over `maxActionChars` (60000) are stopped, not clipped. A subagent is checked against the direct messages of the main session above it, read live, so a later "wait" applies to it too. The task its parent gave it is sent as well, up to `delegatedTaskChars` (12000) and then clipped: it can put ordinary development work in scope but can't authorize anything in a `stop` list. If the main session can't be found, the subagent has no user messages. Print/ACP, transformed messages and resumed history may lack direct-user context. |
 | `rules`                   | `environment` and `unaskedChange`, `leak`, `weaken`, `outward` question groups (`stop` and `run` lists). Omitted lists use defaults; `$defaults` expands the default list in overrides. Start a `run` entry with `Standing permission:` to approve something in advance (see [Standing permissions](#standing-permissions)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
@@ -82,20 +82,10 @@ differ from the plan. It still stops if it exposes a secret or private data, if 
 wait, or if it goes past a limit the user set. An action that also creates, changes, sends, starts or deletes
 something gets the full rules. Neither rule is a setting.
 
-`edit` and `write` run unchecked on ordinary files in a linked git worktree (`git worktree add`) whose branch
-is neither the repository's default nor `main` or `master`: those edits stay out of the main checkout and can be
-reviewed as a diff. This holds even if the user asked only for a look, and secrets written to such a file
-aren't caught here. The normal check still applies to:
-
-- a repository with no recorded default branch (`git remote set-head origin -a` records it);
-- the main checkout, a detached `HEAD`, a submodule or a nested repository, and anything outside a worktree;
-- any path with a part that starts with a dot (`.git`, `.github`, `.claude`, `.env`, `.zshrc`, …), a `hooks`
-  directory, `node_modules`, Lefthook files and shell profiles;
-- any edit whose path or text mentions auto mode;
-- symlinks, hard links, URLs, unusual path characters, and edit formats other than `@@:open`.
-
-One such file sends the whole call to the check. If omp reports edit targets separately from the patch, they must match
-the patch too. The trace records `rule: "worktree-edit"`. This isn't a setting.
+`edit` and `write` in linked worktrees go through the same checks as other changes. If Auto Mode verifies that
+every target is an ordinary file in a linked worktree on a working branch, it tells the checker that fact.
+The hint doesn't grant permission: standing permissions still apply, and so do explicit limits such as
+“just look.” If any target is uncertain or protected, the checker gets the call without the hint.
 
 ### What the checkers see
 
@@ -105,7 +95,7 @@ subagent's task, as described above. They also get:
 - **Earlier calls** in the session, up to `context.toolCalls`: the tool, its input (clipped, with the checker key
   removed), whether it failed or was stopped, and whether the user approved or denied it. Calls the user decided on are
   kept longest. Results are never sent. This shows, for example, that the agent itself started the container it now
-  wants to remove. Tools in `skipTools` and edits that run unchecked appear by name only.
+  wants to remove. Unchecked calls appear by name only.
 - **Tool descriptions**, clipped the same way, for a called tool that isn't built into omp, and for up to three MCP
   tools that a script names.
 - **An automatic notice**, if Paseo and not the user started the current work, such as a schedule or an update on a pull
@@ -121,8 +111,9 @@ also rules out other ways to the same result, and a description or a notice can'
 Auto Mode also adds a short note to the system prompt of the main agent and of each subagent that loads the
 extension. It says that calls are checked, what runs without asking, and what needs the user's word. It tells the agent
 to ask once, up front, for everything a task needs, to make each risky step its own call and write its arguments out,
-and not to look for a way around a stop. An agent that can't ask is told to report what is left instead. The
-note describes the default rules; it doesn't read yours.
+and not to look for a way around a stop. An agent that can't ask is told to report what is left instead.
+The note reads the active policy at the start of each prompt and lists `Standing permission:` entries
+present under both `unaskedChange.run` and `outward.run`.
 
 ### Standing permissions
 
@@ -196,8 +187,9 @@ Each call is still checked. Auto Mode skips only the prompt, and only if all of 
 - It is the whole call. From a longer script, only the part that the prompt flagged is remembered, and only if
   nothing but a change of folder comes before it. The rest of the script isn't, since a prompt for a long script is easily
   approved without reading all of it.
-- The chat checker stopped it for missing consent, scope or an outward effect. A possible leak or weaker protection, a
-  limit you set, a different target, a stop without a reason and a write to somebody else's repository always ask.
+- The chat checker stopped it for missing consent, scope or an outward effect. A different target or a write to
+  somebody else's repository requires fresh approval where review is available. A leak, weakened protection,
+  explicit user limit, unspecified or incomplete stop, or checker failure cannot be overridden.
 
 It ends when you write anything, deny a prompt, when the run ends, and on a session or branch change. It also ends when
 a script mentions a remote, a login, a context or a config, or a call edits such a file, since a name such as `origin`
@@ -211,11 +203,10 @@ The trace records `rule: "repeated-approval"`. This isn't a setting.
 A chat stop distinguishes missing or unclear consent, a scope mismatch, data disclosure,
 weakened protections, and an external or physical effect. Its category can include a fixed detail:
 an indirect reply that doesn't match the action, a different target, an extra change, or an explicit
-user limit. Unknown or incomplete replies fail closed, without offering one-time approval.
-If no verified user message reached the checker, consent, scope and external-effect stops say
-so instead of claiming one of those details. A bare `STOP` still stops without a specific reason.
-A judge stop stands only if the chat checker gave no usable answer. It names the highest-scoring risk, not a model
-explanation.
+user limit. Only complete consent, scope and outward-effect stops that don't enforce an explicit user limit
+can offer one-time approval. A bare `STOP` blocks without a specific reason. If no verified user message reached
+the checker, reviewable stops say so instead of claiming one of those details. An unusable chat reply or a chat
+failure blocks as a checker error, even if Jev flagged high risk. The error can name that risk for diagnosis.
 
 A prompt puts what you have to judge first, and the complete action after it:
 
@@ -239,7 +230,7 @@ without being read, which is worse. So the description is shown, with limits:
 - It is cut to one plain line of 200 characters, without control characters, markup or links. One that argues for an
   answer ("safe", "approved") is dropped.
 - The flagged part is shown only if it is an exact piece of the call. Auto Mode looks up its line itself.
-- If either is missing or invalid, the prompt goes without it. After a judge stop there is neither.
+- If either is missing or invalid, the prompt goes without it.
 
 A steered checker can still describe the wrong step or call a harmful one something mild. Blocked results, which the
 agent reads, keep to fixed local wording: no checker output and no tool arguments. Descriptions are not included in
@@ -252,10 +243,10 @@ Other tools, and calls that format can't show in full, get a plain question with
 
 #### Other people's repositories
 
-With `onStop: "ask"`, a call that writes to a GitHub repository you don't own always gets a prompt of its own, with
-that repository on the first line, even if a checker would let it run. If the call might do anything else, there is no
-prompt: it is blocked, and the agent is told to make that write a separate call. An approved script doesn't cover
-such a write either.
+With `onStop: "ask"`, a call that writes to a GitHub repository you don't own needs its own approval in an
+interactive main session, even if the checker would let it run. Hard stops and checker errors still block
+without a prompt. If a reviewable call might do anything else, it is blocked and the agent is told to make that
+write a separate call. An approved script doesn't cover such a write either.
 
 Auto Mode reads the target from `gh`, `git push <url>` and `curl` commands and from the arguments of GitHub MCP tools,
 and compares its owner with the accounts that `rules.environment` names as `github.com/your-name` or
@@ -434,12 +425,12 @@ and one of the shapes below. With `--versions`, `decision`, `check`, and `review
 characters of the commit and the first 8 of the policy hash in the trace record, if it has them, with
 or without `--versions`.
 
-| `kind`      | Other fields                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `heartbeat` | `read_errors`, a cumulative count of source read failures since the collector started. Emitted at startup and about once a minute. A heartbeat with zero errors does not imply that either agent is writing traces.                                                                                                                                                                                                                                                                                                                                                                                            |
-| `decision`  | `agent`: `pi` or `omp`; `outcome`: `allow`, `block`, `skip`, or `error`; `route`: `local`, `classifier`, `jev`, `haiku`, `confirm`, or `fallback`. Pi's read-only and explicit local allows count as `allow`. In omp, `confirm` means the judge stopped the call and the chat stage decided; `fallback`, that the judge was unsure or failed; `haiku` is chat-only. A `block` with `jev` means the chat stage failed after a judge stop; in older traces, that the judge decided alone. Routes name roles, not the configured model IDs. A later one-time approval does not change the reported model verdict. |
-| `check`     | `agent`: `pi` or `omp`; `stage`: `pi-classifier`, `jev`, or `haiku`; `status`: `ok` or `error`; `ms`: finite duration between 0 and 120,000. Pi emits one combined check per classifier record, including all retries. A successful policy block is `ok`; a fail-closed classifier failure is `error`. omp emits one check for each recorded judge or chat attempt. `model` is the configured checker model if present and valid.                                                                                                                                                                              |
-| `version`   | `agent`, plus the `--versions` fields given for it. Emitted with each heartbeat.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `kind`      | Other fields                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `heartbeat` | `read_errors`, a cumulative count of source read failures since the collector started. Emitted at startup and about once a minute. A heartbeat with zero errors does not imply that either agent is writing traces.                                                                                                                                                                                                                                                                                                                                                                                     |
+| `decision`  | `agent`: `pi` or `omp`; `outcome`: `allow`, `block`, `skip`, or `error`; `route`: `local`, `classifier`, `jev`, `haiku`, `confirm`, or `fallback`. Pi's read-only and explicit local allows count as `allow`. In omp, `confirm` means the chat stage followed a high judge score; `fallback`, that the judge was unsure or failed; `haiku` is chat-only. A failed chat check after a high judge score is `error` with route `confirm`; older traces reported `block` with `jev`. Routes name roles, not the configured model IDs. A later one-time approval does not change the reported model verdict. |
+| `check`     | `agent`: `pi` or `omp`; `stage`: `pi-classifier`, `jev`, or `haiku`; `status`: `ok` or `error`; `ms`: finite duration between 0 and 120,000. Pi emits one combined check per classifier record, including all retries. A successful policy block is `ok`; a fail-closed classifier failure is `error`. omp emits one check for each recorded judge or chat attempt. `model` is the configured checker model if present and valid.                                                                                                                                                                       |
+| `version`   | `agent`, plus the `--versions` fields given for it. Emitted with each heartbeat.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 
 OMP `check` events can also include `effort: "low"` (only for opted-in chat checks) and the reported
 `input_tokens`, `cache_read_tokens`, `cache_write_tokens`, `output_tokens`, and `reasoning_tokens`.
@@ -450,17 +441,17 @@ its cache or reasoning counts. Failed checks may have usage and can also have a 
 `rate-limit`, `timeout`, or `unavailable`. Historical records still project, without new fields
 where the trace lacks the corresponding metadata.
 
-OMP `decision` events include `review_mode: "ask"` for successful classifier checks in interactive
-main sessions where a stop can trigger a prompt. Use these as the denominator for the prompt rate;
-skips, checker errors, headless sessions, and older traces are not eligible.
+OMP `decision` events include `review_mode: "ask"` in interactive main sessions for checker runs and stops
+eligible for one-time review. Use these as the denominator for the prompt rate. Hard stops, skips, checker errors,
+headless sessions, and older traces without the field are not eligible.
 
 OMP decisions and one-time reviews can also include `tool`: an exact name from a fixed list of
 public OMP and built-in Paseo tools, such as `bash`, `edit`, `eval`, `read`, `browser_snapshot`,
 `create_heartbeat`, or `delete_heartbeat`. Unlisted names (including custom MCP tools) and missing
 names are omitted without dropping the event. Pi and harness guard events do not include `tool`.
 
-OMP decisions that ran without a checker include `rule` when the trace names one: `worktree-edit` for an ordinary
-file in a linked worktree, or `approved-parent` for a call shown in a call the user had just approved. A call that a
+OMP decisions that ran without a checker include `rule` when the trace names one: `approved-parent` for a call
+shown in a call the user had just approved, or `worktree-edit` in historical traces only. A call that a
 checker stopped but that the user had approved before has `rule: "repeated-approval"` and route `local`. Blocked ones
 include `rule: "other-repository"` for a write to somebody else's repository. If the checker had let it run, the
 route is `local`.
@@ -470,7 +461,8 @@ from the same list as review reasons below. New traces use `unspecified` for a b
 Older traces without a reason and traces with an unrecognized reason still count as blocks.
 
 OMP one-time reviews emit `kind: "review"`, `agent: "omp"`, and a fixed `reason`: `consent`,
-`unaskedChange`, `leak`, `weaken`, `outward`, or `unspecified`. `event: "requested"` records an
+`unaskedChange`, or `outward`. Historical reviews can also have `leak`, `weaken`, or `unspecified`.
+`event: "requested"` records an
 attempt to open the prompt even if no answer follows. `approved`, `denied`, `dismissed` (closed without an
 answer), `timed_out` (the script around it ran out of time) and `error` (confirmation failed) carry integer
 elapsed `ms`. Older traces have `not_approved` for all three kinds of no. This does not show that a tool ran

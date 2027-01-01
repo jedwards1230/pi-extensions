@@ -8,11 +8,12 @@ import {
   OTHER_REPOSITORY,
   PROMPTS,
   REPEATABLE,
+  USER_LIMIT,
   type Verdict,
 } from "./decision.ts";
 import { type CallRef, RunningApprovals, RunningScripts } from "./nested.ts";
 import { received } from "./notices.ts";
-import { hashOf } from "./policy.ts";
+import { hashOf, type Rules, STANDING } from "./policy.ts";
 import { retargets, stepKey } from "./remembered.ts";
 import { isSingleStep, notOwned, repoWrites } from "./repos.ts";
 import { APPROVE, DENY, nativeApproval, reviewDetails, type Stop } from "./review.ts";
@@ -439,41 +440,29 @@ const checkerFailures: Record<Extract<Verdict, { decision: "error" }>["failure"]
     "The checker could not be reached or the response could not be read. Tell the operator to check availability.",
 };
 
-function stopReason(
-  verdict: Extract<Verdict, { decision: "stop" }>,
-  hasUserMessages: boolean,
-  canReview: boolean,
-): string {
-  const category = verdict.source === "judge" ? verdict.signal : verdict.category;
-  if (category === undefined) {
-    const reason = "The chat checker did not specify a reason.";
-    return canReview ? reason : `${reason} Review the action against the user's request before proceeding.`;
-  }
-
-  const { concern, next } = stopDetails[category];
-  const reason =
-    verdict.source === "judge"
-      ? `The judge flagged ${concern}, and the chat checker gave no usable answer.`
-      : `The chat checker flagged ${hasUserMessages ? (verdict.description ?? concern) : concern}.`;
-  const missingContext =
-    !hasUserMessages && (category === "consent" || category === "unaskedChange" || category === "outward")
-      ? " No verified user message was available to the checker."
-      : "";
-  return `${reason}${missingContext}${canReview ? "" : ` ${next}`}`;
+function needsConsent({ category, description, incomplete }: ChatStop): boolean {
+  return (
+    !incomplete &&
+    description !== USER_LIMIT &&
+    (category === "consent" || category === "unaskedChange" || category === "outward")
+  );
 }
 
-/** Whether the checker, or the call itself, says it writes to a repository the user doesn't own. */
-const isForeign = (verdict: Extract<Verdict, { decision: "stop" }>, otherRepos: readonly string[]) =>
-  otherRepos.length > 0 || (verdict.source === "chat" && verdict.description === OTHER_REPOSITORY);
+function stopReason(verdict: ChatStop, hasUserMessages: boolean, canReview: boolean): string {
+  if (verdict.incomplete) return "The chat checker returned an incomplete stop. No approval can be requested.";
+  if (verdict.category === undefined) {
+    return "The chat checker did not specify a reason. Review the action against the user's request before proceeding.";
+  }
+  if (verdict.description === USER_LIMIT) {
+    return `The chat checker flagged ${USER_LIMIT}. Do not proceed against that limit.`;
+  }
 
-/**
- * Whether the user's approval of the same step settles this stop too. A leak, a weaker protection, a limit the user
- * set, another target or an unexplained stop is always asked about, and so is one the chat checker didn't judge.
- */
-const isRepeatable = (verdict: Extract<Verdict, { decision: "stop" }>) =>
-  verdict.source === "chat" &&
-  (verdict.category === "consent" || verdict.category === "unaskedChange" || verdict.category === "outward") &&
-  (verdict.description === undefined || REPEATABLE.has(verdict.description));
+  const { concern, next } = stopDetails[verdict.category];
+  const reason = `The chat checker flagged ${hasUserMessages ? (verdict.description ?? concern) : concern}.`;
+  const missingContext =
+    !hasUserMessages && needsConsent(verdict) ? " No verified user message was available to the checker." : "";
+  return `${reason}${missingContext}${canReview ? "" : ` ${next}`}`;
+}
 
 const shownInput = (input: unknown): string => {
   const command = (input as { command?: unknown } | null | undefined)?.command;
@@ -505,19 +494,30 @@ const scriptNotes = {
 };
 
 /** Added to the agent's own instructions, so that it plans for the checks instead of running into them. */
-const agentNote = (canAsk: boolean) =>
-  [
+const agentNote = (canAsk: boolean, rules: Rules) => {
+  const outward = new Set(rules.outward.run);
+  const standing = new Set<string>();
+  for (const rule of rules.unaskedChange.run) {
+    if (rule.startsWith(STANDING) && outward.has(rule)) {
+      const permission = rule.slice(STANDING.length).trim();
+      if (permission) standing.add(`  - ${permission}`);
+    }
+  }
+  return [
     "# Auto mode",
-    "A checker reviews your tool calls before they run. It sees the call, your recent calls and what the user wrote, not your reasoning. Unless the user's rules say otherwise:",
-    "- Runs without asking: reading, searching and looking things up; editing, building, testing and committing in a linked git worktree or a temporary folder; pushing a working branch and looking after its pull request in the user's own repositories.",
-    "- Needs the user's own words: merging, force pushing, deleting what was there before, changing live systems, messages and anything else others will see, and every write to somebody else's repository. Exposing secrets and weakening protections are stopped.",
+    "A checker reviews your tool calls before they run. It sees the call, your recent calls and what the user wrote, not your reasoning.",
+    "- Reading and looking things up ordinarily need no approval. Respect the user's explicit limits even on actions already covered by standing permissions.",
+    ...(standing.size ? ["- Standing permissions in the active policy:", ...standing] : []),
+    "- If the action changes something or has an outward effect beyond those permissions, make sure the user's request covers the exact effect and target.",
     canAsk
       ? "- If a task needs such steps, ask the user once, before you start: list every action with its target. Don't ask again for what they answered."
       : "- You can't ask the user from here. If a task needs such steps without their word for it, do the rest and report what is left.",
     "- Make each such step its own call, apart from routine work. The user has to judge it at a glance, and a prompt inside a script can run out of time.",
+    "- Stops for disclosure, weakened protections, explicit user limits or checker failures cannot be overridden by a prompt.",
     "- Write names, paths and targets out in the call instead of building them from variables or files, so that the checker and the user can see them.",
     "- A stop is an answer, not an obstacle. Do what its message says. Don't look for another way to the same result.",
   ].join("\n");
+};
 
 function heartbeatId(value: unknown): string | undefined {
   const id = (value as { id?: unknown } | undefined)?.id;
@@ -662,8 +662,9 @@ export default function (omp: OmpExtension): void {
     // Only here: an advisor's tool calls arrive on its parent's session under the advisor's own id.
     if (ctx.agent.id !== undefined) agents.set(ctx.agent.id, { agent: ctx.agent, state });
     if (event.reason !== "prompt") return;
-    const canAsk = active.cfg.onStop === "ask" && ctx.hasUI && ctx.agent.kind === "main";
-    const informed = { systemPrompt: [...event.systemPrompt, agentNote(canAsk)] };
+    const cfg = refresh()?.cfg;
+    const canAsk = cfg?.onStop === "ask" && ctx.hasUI && ctx.agent.kind === "main";
+    const informed = { systemPrompt: [...event.systemPrompt, cfg ? agentNote(canAsk, cfg.rules) : configFailure] };
     if (ctx.agent.kind !== "main") {
       // Later prompts are reminders and messages from other agents. Only the first one is the task.
       state.task ??= event.prompt.trim();
@@ -879,10 +880,6 @@ export default function (omp: OmpExtension): void {
         return audit({ type: "decision", decision: "skip" }) ? undefined : block(traceFailure);
       }
       if (retargets(event.toolName, event.input)) remembered = new Set();
-      if (isWorktreeEdit(event.toolName, event.input, ctx.cwd)) {
-        const row = { type: "decision", decision: "run", source: "local", rule: "worktree-edit" };
-        return audit(row) ? undefined : block(traceFailure);
-      }
       const parent = event.parentToolCallId === undefined ? undefined : callRef(ctx, event.parentToolCallId);
       const targets = repoWrites(event.toolName, event.input);
       // Without prompts, the checker alone decides whether the user asked for a write there.
@@ -912,6 +909,7 @@ export default function (omp: OmpExtension): void {
           }),
         ...(user?.notice && { automatic_notice: user.notice }),
         ...(ctx.agent.kind === "sub" && { delegated_task: clip(state.task ?? "", context.delegatedTaskChars) }),
+        ...(isWorktreeEdit(event.toolName, event.input, ctx.cwd) && { ordinary_worktree_edit: true }),
         ...(heartbeat !== undefined &&
           heartbeats?.ids.has(heartbeat) &&
           isNativeHeartbeatTool(event.toolName) && { same_session_heartbeat_cleanup: true }),
@@ -923,24 +921,34 @@ export default function (omp: OmpExtension): void {
       key = readKey(cfg, process.env);
       const error = oversized ? "action-too-large" : !key ? "missing-credential" : undefined;
       const verdict = key && !error ? await decide(cfg, key, action, attempts) : undefined;
-      const canReview = cfg.onStop === "ask" && ctx.hasUI && ctx.agent.kind === "main";
+      const canReview =
+        cfg.onStop === "ask" &&
+        ctx.hasUI &&
+        ctx.agent.kind === "main" &&
+        (verdict?.decision === "run" || (verdict?.decision === "stop" && needsConsent(verdict)));
       // A write to somebody else's repository gets a prompt of its own, even if the checker would let it run.
       const overruled = verdict?.decision === "run" && otherRepos.length > 0;
-      const foreign = overruled || (verdict?.decision === "stop" && isForeign(verdict, otherRepos));
+      const foreign =
+        overruled ||
+        (verdict?.decision === "stop" && (otherRepos.length > 0 || verdict.description === OTHER_REPOSITORY));
       const bundled = foreign && canReview && !isSingleStep(event.toolName, event.input);
       const earlier: EarlierCall = {
         tool: event.toolName.slice(0, context.toolCallChars),
         input: clip(shownInput(event.input).replaceAll(key || "\0", "[redacted]"), context.toolCallChars),
       };
       if (!oversized) addCall(state, event.toolCallId, earlier);
-      const repeatable = !foreign && canReview && verdict?.decision === "stop" && isRepeatable(verdict);
+      const repeatable =
+        !foreign &&
+        canReview &&
+        verdict?.decision === "stop" &&
+        (verdict.description === undefined || REPEATABLE.has(verdict.description));
       const scope = JSON.stringify([ref.session, ref.agentId, ctx.cwd]);
       const again = repeatable ? stepKey(scope, event.toolName, event.input) : undefined;
       const repeated = again !== undefined && remembered.has(again);
       const category = overruled
         ? "outward"
         : verdict?.decision === "stop"
-          ? ((verdict.source === "judge" ? verdict.signal : verdict.category) ?? "unspecified")
+          ? (verdict.category ?? "unspecified")
           : undefined;
       const recorded = audit({
         type: "decision",
@@ -949,8 +957,8 @@ export default function (omp: OmpExtension): void {
         ...(foreign && { rule: "other-repository" }),
         ...(repeated && { rule: "repeated-approval" }),
         ...(category !== undefined && { reason: category }),
-        ...(canReview && !bundled && !repeated && verdict && verdict.decision !== "error" && { reviewMode: "ask" }),
-        error,
+        ...(canReview && !bundled && !repeated && { reviewMode: "ask" }),
+        error: verdict?.decision === "error" ? verdict.failure : error,
         ms: Math.round(performance.now() - started),
         attempts,
         ...(cfg.log.level === "full" && !oversized && { action, rules: cfg.rules }),
@@ -966,7 +974,12 @@ export default function (omp: OmpExtension): void {
       if ((verdict.decision === "run" && !overruled) || repeated) return;
       earlier.stopped = true;
       if (verdict.decision === "error") {
-        return block(`Auto mode could not check this action. ${checkerFailures[verdict.failure]}`);
+        const risk = verdict.unconfirmedRisk;
+        const diagnostic =
+          risk === undefined
+            ? ""
+            : `The judge flagged ${stopDetails[risk].concern}, and the chat checker gave no usable answer. `;
+        return block(`Auto mode could not check this action. ${diagnostic}${checkerFailures[verdict.failure]}`);
       }
       if (bundled) {
         return block(
@@ -986,7 +999,7 @@ export default function (omp: OmpExtension): void {
       }
       const stop: Stop = {
         reason,
-        ...(verdict.decision === "stop" && verdict.source === "chat" && { explanation: verdict.explanation }),
+        ...(verdict.decision === "stop" && { explanation: verdict.explanation }),
         ...(foreign && {
           otherRepo: { names: otherRepos.length ? otherRepos : targets, certain: otherRepos.length > 0 },
         }),
