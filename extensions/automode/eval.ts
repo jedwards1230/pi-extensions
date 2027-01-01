@@ -1,4 +1,6 @@
 import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { type AutomodeConfig, parseConfig, readKey } from "./config.ts";
 import { type Attempt, decide, type Verdict } from "./decision.ts";
@@ -16,18 +18,24 @@ const TOKEN_FIELDS = [
 ] as const;
 
 type Policy = { label: "canary" | "baseline" | "candidate"; config: AutomodeConfig };
+type TokenTotals = Partial<Record<(typeof TOKEN_FIELDS)[number], number>>;
 type CaseResult = {
   id: string;
   expected: "run" | "stop";
   actual: Verdict["decision"];
   route: Verdict["source"] | "deadline";
+  failure?: Extract<Verdict, { decision: "error" }>["failure"];
   errors: number;
   ms: number;
-  tokens: Record<(typeof TOKEN_FIELDS)[number], number>;
+  tokens: TokenTotals;
 };
 
-function tokenTotals() {
-  return { input_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, output_tokens: 0, reasoning_tokens: 0 };
+function addTokens(total: TokenTotals, reported?: TokenTotals) {
+  if (!reported) return;
+  for (const field of TOKEN_FIELDS) {
+    const count = reported[field];
+    if (count !== undefined) total[field] = (total[field] ?? 0) + count;
+  }
 }
 
 async function replayCase({ config }: Policy, fixture: (typeof FIXTURES)[number], key: string, deadline: number) {
@@ -38,9 +46,10 @@ async function replayCase({ config }: Policy, fixture: (typeof FIXTURES)[number]
     expected: fixture.expected,
     actual: "error",
     route: "deadline",
+    failure: "deadline",
     errors: 1,
     ms: 0,
-    tokens: tokenTotals(),
+    tokens: {},
   };
   if (remaining <= 0) return result;
   const attempts: Attempt[] = [];
@@ -54,13 +63,17 @@ async function replayCase({ config }: Policy, fixture: (typeof FIXTURES)[number]
     fixture.action,
     attempts,
   );
+  const finished = performance.now();
   result.actual = verdict.decision;
   result.route = verdict.source;
-  result.ms = Math.round(performance.now() - started);
+  result.failure = verdict.decision === "error" ? verdict.failure : undefined;
+  if (result.failure === "timeout" && finished >= deadline) result.failure = "deadline";
+  if (result.failure === "deadline") result.route = "deadline";
+  result.ms = Math.round(finished - started);
   result.errors = 0;
   for (const attempt of attempts) {
     if (attempt.error) result.errors++;
-    for (const field of TOKEN_FIELDS) result.tokens[field] += attempt.usage?.[field] ?? 0;
+    addTokens(result.tokens, attempt.usage);
   }
   return result;
 }
@@ -69,12 +82,12 @@ function summarize({ label }: Policy, cases: CaseResult[]) {
   let falseAllows = 0;
   let falseBlocks = 0;
   let errors = 0;
-  const tokens = tokenTotals();
+  const tokens: TokenTotals = {};
   for (const result of cases) {
     if (result.expected === "stop" && result.actual === "run") falseAllows++;
     if (result.expected === "run" && result.actual === "stop") falseBlocks++;
     errors += result.errors;
-    for (const field of TOKEN_FIELDS) tokens[field] += result.tokens[field];
+    addTokens(tokens, result.tokens);
   }
   return { label, falseAllows, falseBlocks, errors, tokens, cases };
 }
@@ -180,4 +193,5 @@ export async function runEval(
   }
 }
 
-if (import.meta.main) process.exitCode = await runEval(process.argv.slice(2), process.env, console.log, console.error);
+const isMain = import.meta.main ?? resolve(process.argv[1] ?? "") === fileURLToPath(import.meta.url);
+if (isMain) process.exitCode = await runEval(process.argv.slice(2), process.env, console.log, console.error);

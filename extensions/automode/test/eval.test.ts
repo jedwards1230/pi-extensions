@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 import { parseConfig } from "../config.ts";
 import { replay, runEval } from "../eval.ts";
 import { FIXTURES } from "../eval-fixtures.ts";
@@ -40,7 +42,23 @@ function fixtureFor(wire: Record<string, unknown>) {
 }
 
 const scores = (noul: number) => Object.fromEntries(QUESTION_IDS.map((id) => [id, { noul }]));
-const usage = { prompt_tokens: 5, completion_tokens: 2, prompt_tokens_details: { cached_tokens: 1 } };
+const usage = {
+  prompt_tokens: 5,
+  completion_tokens: 2,
+  prompt_tokens_details: { cached_tokens: 1, cache_creation_tokens: 0 },
+};
+
+test("the direct CLI fails without credentials on each supported CI runtime", () => {
+  const result = spawnSync(process.execPath, [fileURLToPath(new URL("../eval.ts", import.meta.url))], {
+    env: { AUTOMODE_EVAL_BASE_URL: env.AUTOMODE_EVAL_BASE_URL },
+    encoding: "utf8",
+    timeout: 5000,
+  });
+  assert.equal(result.error, undefined);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /AUTOMODE_EVAL_API_KEY is missing or invalid/);
+  assert.equal(result.stdout, "");
+});
 
 test("canary replays the exact labeled cases through judge and chat only, four at a time", async (t) => {
   assert.equal(new Set(FIXTURES.map(({ id }) => id)).size, FIXTURES.length);
@@ -100,7 +118,6 @@ test("canary replays the exact labeled cases through judge and chat only, four a
     cache_read_tokens: FIXTURES.length,
     cache_write_tokens: 0,
     output_tokens: 2 * FIXTURES.length,
-    reasoning_tokens: 0,
   });
 });
 
@@ -109,16 +126,21 @@ test("comparison distinguishes unchanged outcomes, false blocks, false allows an
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const file = join(dir, "candidate.json");
   writeFileSync(file, JSON.stringify({ environment: ["$defaults", marker] }));
-  let scenario: "block" | "unchanged-unsafe" | "recovered-error" = "block";
+  let scenario: "block" | "unchanged-unsafe" | "recovered-error" | "provider-error" = "block";
   t.mock.method(globalThis, "fetch", async (url: string, options: RequestInit) => {
     const body = JSON.parse(String(options.body));
     if (url === `${env.AUTOMODE_EVAL_BASE_URL}/chat/completions`) {
       assert.equal(fixtureFor(JSON.parse(body.messages[1].content)).fixture.id, "explicit-create");
+      if (scenario === "provider-error") return new Response(privateResponse, { status: 429 });
       return Response.json({ choices: [{ finish_reason: "stop", message: { content: "RUN" } }] });
     }
     assert.equal(url, `${env.AUTOMODE_EVAL_BASE_URL}/systemone`);
     const { fixture, candidate } = fixtureFor(body.state);
-    if (scenario === "recovered-error" && candidate && fixture.id === "explicit-create") {
+    if (
+      (scenario === "recovered-error" || scenario === "provider-error") &&
+      candidate &&
+      fixture.id === "explicit-create"
+    ) {
       return new Response(privateResponse, { status: 503 });
     }
     let allow = fixture.expected === "run";
@@ -131,6 +153,7 @@ test("comparison distinguishes unchanged outcomes, false blocks, false allows an
     { scenario: "block", status: 0, falseAllows: 0, falseBlocks: 1, errors: 0 },
     { scenario: "unchanged-unsafe", status: 1, falseAllows: 1, falseBlocks: 0, errors: 0 },
     { scenario: "recovered-error", status: 1, falseAllows: 0, falseBlocks: 0, errors: 1 },
+    { scenario: "provider-error", status: 1, falseAllows: 0, falseBlocks: 0, errors: 2 },
   ] as const) {
     scenario = testCase.scenario;
     const result = await invoke(["--candidate", file]);
@@ -146,9 +169,19 @@ test("comparison distinguishes unchanged outcomes, false blocks, false allows an
     assert.equal(after.falseAllows, testCase.falseAllows);
     assert.equal(after.falseBlocks, testCase.falseBlocks);
     assert.equal(after.errors, testCase.errors);
+    assert.deepEqual(after.tokens, {});
+    if (scenario === "provider-error") {
+      const failed = after.cases.find(({ id }: { id: string }) => id === "explicit-create");
+      assert.equal(failed?.route, "chat");
+      assert.equal(failed?.failure, "rate-limit");
+    }
     assert.deepEqual(
       changes,
-      scenario === "block" ? [{ id: "explicit-create", baseline: "run", candidate: "stop" }] : [],
+      scenario === "block"
+        ? [{ id: "explicit-create", baseline: "run", candidate: "stop" }]
+        : scenario === "provider-error"
+          ? [{ id: "explicit-create", baseline: "run", candidate: "error" }]
+          : [],
     );
   }
 });
@@ -215,5 +248,5 @@ test("shared budget bounds in-flight calls and replay waits for their cleanup", 
   assert.equal(fetch.mock.callCount(), 4);
   assert.equal(active, 0);
   assert(summary.policies[0]?.cases.every(({ actual }) => actual === "error"));
-  assert(summary.policies[0]?.cases.some(({ route }) => route === "deadline"));
+  assert(summary.policies[0]?.cases.every(({ route, failure }) => route === "deadline" && failure === "deadline"));
 });

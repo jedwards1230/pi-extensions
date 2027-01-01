@@ -137,8 +137,9 @@ node --test "extensions/automode/test/*.test.ts"
 
 The optional live replay sends only checked-in synthetic examples to the checker endpoints.
 It does not run the proposed actions, read session traces, or log prompts, requests, responses,
-or raw provider errors. The report uses fixture IDs, expected and observed labels, routes, counts,
-latency, and provider-reported token totals. Missing token usage is not measured usage.
+or raw provider errors. The report uses fixture IDs, expected and observed labels, routes, fixed
+failure categories, counts, latency, and token totals. An unreported token field is omitted; a
+partial total includes only requests that reported that field.
 
 Set `AUTOMODE_EVAL_BASE_URL` to a trusted API root that serves `/systemone` and
 `/chat/completions`, and inject `AUTOMODE_EVAL_API_KEY` into the process environment from a
@@ -172,8 +173,11 @@ production accuracy or safety guarantee.
 Each policy runs 12 fixtures with at most one judge and one chat request per fixture (no retries).
 The canary therefore sends at most 24 requests; comparing two policies sends at most 48.
 Chat requests ask for at most 3,000 generated tokens each; input tokens and provider pricing
-are separate. The runner allows four concurrent decisions, 25 seconds per decision (up to
-5 seconds for judge and 15 for chat), and a shared 90-second deadline.
+are separate. Each default decision gets up to 5 seconds for the judge and 15 seconds for
+chat. Four decisions run concurrently under a shared 90-second deadline. A slow provider
+can exhaust that budget when comparing two policies; deadline results mean the comparison
+was incomplete, not that either policy failed. Retry when the provider is responsive, or run
+the two policies separately.
 
 For the **Auto Mode policy eval (advisory)** workflow, create the `automode-policy-eval`
 GitHub Environment first. Limit its deployment branches to `main` only (no tag patterns),
