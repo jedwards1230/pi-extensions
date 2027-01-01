@@ -198,7 +198,10 @@ Each call is still checked. Auto Mode skips only the prompt, and only if all of 
 - The chat checker stopped it for missing consent, scope or an outward effect. A possible leak or weaker protection, a
   limit you set, a different target, a stop without a reason and a write to somebody else's repository always ask.
 
-It ends when you write anything, deny a prompt, when the run ends, and on a session or branch change. It never passes to
+It ends when you write anything, deny a prompt, when the run ends, and on a session or branch change. It also ends when
+a script mentions a remote, a login, a context or a config, or a call edits such a file, since a name such as `origin`
+can then mean something else.
+A script that changes these without saying so isn't noticed. It never passes to
 another session, a subagent or a resumed session. Other scripts, and anything that mentions auto mode, always ask.
 The trace records `rule: "repeated-approval"`. This isn't a setting.
 

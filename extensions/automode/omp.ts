@@ -13,7 +13,7 @@ import {
 import { type CallRef, RunningApprovals, RunningScripts } from "./nested.ts";
 import { received } from "./notices.ts";
 import { hashOf } from "./policy.ts";
-import { stepKey } from "./remembered.ts";
+import { retargets, stepKey } from "./remembered.ts";
 import { isSingleStep, notOwned, repoWrites } from "./repos.ts";
 import { APPROVE, DENY, nativeApproval, reviewDetails, type Stop } from "./review.ts";
 import { isWorktreeEdit } from "./worktree.ts";
@@ -877,6 +877,7 @@ export default function (omp: OmpExtension): void {
       if (skip.has(event.toolName)) {
         return audit({ type: "decision", decision: "skip" }) ? undefined : block(traceFailure);
       }
+      if (retargets(event.toolName, event.input)) remembered = new Set();
       if (isWorktreeEdit(event.toolName, event.input, ctx.cwd)) {
         const row = { type: "decision", decision: "run", source: "local", rule: "worktree-edit" };
         return audit(row) ? undefined : block(traceFailure);

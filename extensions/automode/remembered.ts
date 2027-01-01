@@ -15,6 +15,10 @@ const NAMED = [
 ];
 /** Words that make the shell, a file, a selector or the current branch decide on the target. */
 const OPEN = /[$`*?[\]{}!\\…]|^(?:-[fFklA]|--(?:all|selector|filename|file|kustomize|body-file)\b)|^\+?HEAD\b/;
+/** A script that mentions one of these can change what a name such as `origin`, or a command without a cluster, means. */
+const RETARGETS = /\b(?:remotes?|config|kubeconfig|contexts?|set-default|auth|login)\b/i;
+/** So can an edit of a file in one of these places. */
+const SETTINGS = /(?:^|\/)\.(?:git|kube|config|ssh)/;
 /** What an edit puts into its target, which can differ from one edit to the next. */
 const CONTENT = new Set(["content", "operations", "edits"]);
 
@@ -22,6 +26,13 @@ const CONTENT = new Set(["content", "operations", "edits"]);
 const harmless = ([program = "", ...args]: readonly string[]) =>
   ["cd", "set", "true", ":", "echo"].includes(program) ||
   (["head", "tail"].includes(program) && args.every((arg) => arg.startsWith("-")));
+
+/** Whether the call can give the words of an approved step another target. */
+export function retargets(tool: string, input: unknown): boolean {
+  if (tool.startsWith("mcp__")) return false;
+  const paths = targets(tool, input);
+  return paths ? paths.some((path) => SETTINGS.test(path)) : RETARGETS.test(JSON.stringify(input) ?? "");
+}
 
 /** The first step that does something, after the folders it changes to, if it names its target. */
 function shellStep(command: string, flagged?: string): string[][] | undefined {

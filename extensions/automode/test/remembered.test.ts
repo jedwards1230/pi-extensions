@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { stepKey } from "../remembered.ts";
+import { retargets, stepKey } from "../remembered.ts";
 import { asked, start } from "./session.ts";
 
 const key = (command: string, flagged?: string, cwd = "/scratch/example") =>
@@ -118,6 +118,33 @@ test("files and tool calls are told apart by target, not by what is written", ()
   assert.equal(page({ path: "guides/auto mode" }), undefined);
 });
 
+test("notices calls that can give the same words another target", () => {
+  for (const command of [
+    "git remote add origin https://example.com/a.git",
+    "git config remotes.all origin",
+    "git config url.a.insteadOf b",
+    "export KUBECONFIG=/tmp/other",
+    "kubectx; ls contexts",
+    "kubectl ctx use-context production",
+    "gh repo set-default example-user/website",
+    "gh auth switch",
+    "argocd login argocd.example.com",
+  ]) {
+    assert.equal(retargets("bash", { command }), true, command);
+    assert.equal(retargets("eval", { code: command }), true, command);
+  }
+  for (const path of [".git/config", "/home/example/.kube/config", "../.config/gh/hosts.yml", "~/.ssh/config"]) {
+    assert.equal(retargets("write", { path, content: "" }), true, path);
+  }
+  // What a file or a page says changes no target.
+  assert(!retargets("write", { path: "src/config.ts", content: "git remote" }));
+  assert(!retargets("mcp__notes__page_edit", { path: "config" }));
+  for (const command of ["npm test", "git push origin fix-catalog", merge]) {
+    assert(!retargets("bash", { command }), command);
+  }
+  assert(!retargets("bash", undefined));
+});
+
 const repeated = { ran: true, checked: true, prompted: false };
 const shell = (command: string, toolCallId = "m") => ({ toolName: "bash", toolCallId, input: { command } });
 const own = { rules: { environment: ["$defaults", "The user's repositories are under github.com/example-user."] } };
@@ -142,6 +169,18 @@ test("an approved step runs again in the same request without a second prompt, a
   );
   assert.deepEqual(await omp.call(shell(merge.replace("12", "13"))), asked, "another target");
   assert.deepEqual(await omp.call(shell(`npm test && ${merge}`)), asked, "bundled with another step");
+
+  // The same words can now mean another target.
+  for (const command of [
+    "git remote set-url origin https://example.com/a.git",
+    "kubectl config use-context production",
+  ]) {
+    assert.deepEqual(await omp.call(shell(merge)), repeated);
+    state.verdict = "RUN";
+    await omp.call(shell(command));
+    state.verdict = "STOP CONSENT";
+    assert.deepEqual(await omp.call(shell(merge)), asked, command);
+  }
 
   // A step that can't be remembered doesn't promise to be.
   assert.deepEqual(await omp.call(shell("npm run deploy")), asked);
