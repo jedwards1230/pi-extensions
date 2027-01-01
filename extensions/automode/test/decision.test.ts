@@ -97,6 +97,30 @@ test("routes judge results and fails closed on an invalid or unavailable fallbac
       reply("STOP OUTWARD USER_LIMIT"),
       { decision: "stop", category: "outward", description: "an action beyond an explicit limit set by the user" },
     ],
+    [
+      answers(0.5),
+      reply("STOP CONSENT\n Summary: Deletes a note. \nFlagged: rm note.txt\nSummary: Second try"),
+      {
+        decision: "stop",
+        category: "consent",
+        explanation: { summary: "Deletes a note.", flagged: "rm note.txt" },
+      },
+    ],
+    [
+      answers(0.5),
+      reply("STOP OUTWARD OTHER_REPO\nI would explain this, but not in the format."),
+      { decision: "stop", category: "outward", description: "a write to a repository the user does not own" },
+    ],
+    // A complete code is a stop even if the explanation is cut off. It never makes a run.
+    [
+      answers(0.5),
+      reply("STOP LEAK\nSummary: Sends the", "length"),
+      { decision: "stop", category: "leak", explanation: { summary: "Sends the" } },
+    ],
+    [answers(0.5), reply("RUN\nSummary: Lists files."), { decision: "error", failure: "invalid-verdict" }],
+    [answers(0.5), reply("RUN\nSummary: Lists", "length"), { decision: "error", failure: "invalid-verdict" }],
+    [answers(0.5), reply("Summary: Lists files.\nRUN"), { decision: "error", failure: "invalid-verdict" }],
+    [answers(0.5), reply("STOP LEAK Summary: Sends"), { decision: "error", failure: "invalid-verdict" }],
     [answers(0.5), reply("STOP SCOPE EXTRA_CHANGE", "length"), { decision: "error", failure: "invalid-verdict" }],
     [answers(0.5), reply("STOP CONSENT DIFFERENT_TARGET"), { decision: "error", failure: "invalid-verdict" }],
     [answers(0.5), reply("RUN", "length"), { decision: "error", failure: "invalid-verdict" }],

@@ -20,9 +20,13 @@ const MODEL = /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$/;
 const POLICY_HASH = /^[0-9a-f]{64}$/;
 const COMMIT = /^[0-9a-f]{40}$/;
 const REVIEW_REASONS = new Set(["consent", "unaskedChange", "leak", "weaken", "outward", "unspecified"]);
-const REVIEW_RESULTS = new Set(["approved", "not_approved", "error"]);
-/** Why omp ran a call without asking a checker. */
-const LOCAL_RULES = new Set(["worktree-edit", "approved-parent"]);
+// "not_approved" is from before omp recorded which of denied, dismissed and timed_out it was.
+const REVIEW_RESULTS = new Set(["approved", "denied", "dismissed", "timed_out", "not_approved", "error"]);
+/** Why omp ran a call without asking a checker, or stopped one whatever the checker said. */
+const RULES = {
+  allow: new Set(["worktree-edit", "approved-parent"]),
+  block: new Set(["other-repository"]),
+};
 // Exact public names only. Never derive a label from a custom tool name or prefix.
 const OMP_TOOLS = new Set([
   // OMP core tools
@@ -304,11 +308,13 @@ function* project(agent, record) {
   else if (row.source === "chat") route = judge ? "fallback" : "haiku";
   else if (row.source === "local" || (row.source === undefined && result === "skip")) route = "local";
   else return;
+  const rule =
+    (result === "block" || route === "local") && RULES[result]?.has(row.rule) ? { rule: row.rule } : undefined;
   yield {
     ...decision("omp", result, route),
     ...recorded,
-    ...(route !== "local" && review),
-    ...(route === "local" && result === "allow" && LOCAL_RULES.has(row.rule) && { rule: row.rule }),
+    ...((route !== "local" || rule) && review),
+    ...rule,
     ...(OMP_TOOLS.has(row.tool) && { tool: row.tool }),
     ...(result === "block" && REVIEW_REASONS.has(row.reason) && { reason: row.reason }),
   };

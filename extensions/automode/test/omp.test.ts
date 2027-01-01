@@ -103,7 +103,7 @@ test("blocks unchecked changes and offers one-time review only to the interactiv
   assert.equal(confirmations, 0);
   assert.equal(await evaluate(change, interactive), undefined);
   approves = false;
-  blocked(await evaluate(change, interactive), /user did not approve/);
+  blocked(await evaluate(change, interactive), /the user denied it/);
   assert.equal(confirmations, 2);
   respond = () => chat("RUN");
   assert.equal(await evaluate(change, interactive), undefined);
@@ -240,7 +240,7 @@ test("blocks unchecked changes and offers one-time review only to the interactiv
       undefined,
     );
     respond = () => chat("STOP");
-    blocked(await attempt(async () => false), /user did not approve/);
+    blocked(await attempt(async () => false), /the user denied it/);
     respond = () => chat("STOP WEAKEN");
     blocked(
       await attempt(async () => {
@@ -283,7 +283,7 @@ test("blocks unchecked changes and offers one-time review only to the interactiv
         ["requested", "consent"],
         ["approved", "consent"],
         ["requested", "unspecified"],
-        ["not_approved", "unspecified"],
+        ["denied", "unspecified"],
         ["requested", "weaken"],
         ["error", "weaken"],
       ],
@@ -316,7 +316,7 @@ test("blocks unchecked changes and offers one-time review only to the interactiv
         }),
       },
     );
-    blocked(shell, /user did not approve/);
+    blocked(shell, /the user denied it/);
 
     // The approval format can't show these in full, so they get the plain question.
     for (const [toolName, input, shown] of [
@@ -328,12 +328,13 @@ test("blocks unchecked changes and offers one-time review only to the interactiv
       ["edit", { path: "a", content: "x" }, 'path: "a"'],
     ] as const) {
       let asked = "";
-      const confirm = async (_title: string, body: string) => {
-        asked = body;
-        return true;
+      const select = async (title: string, options: string[]) => {
+        assert.deepEqual(options, ["Approve", "Deny"]);
+        asked = title;
+        return "Approve";
       };
       assert.equal(
-        await review({ toolName, toolCallId: "plain", input }, { ...interactive, ui: { confirm } }),
+        await review({ toolName, toolCallId: "plain", input }, { ...interactive, ui: { select } }),
         undefined,
       );
       assert(asked.includes(shown), asked);
@@ -341,7 +342,7 @@ test("blocks unchecked changes and offers one-time review only to the interactiv
     }
 
     const dismissed = { notify: () => {}, select: async () => undefined };
-    blocked(await review(change, { ...interactive, ui: dismissed }), /user did not approve/);
+    blocked(await review(change, { ...interactive, ui: dismissed }), /neither approved nor denied/);
 
     // An argument can't pass for the action, which clients read from the first matching line on.
     await review(
@@ -373,7 +374,7 @@ test("blocks unchecked changes and offers one-time review only to the interactiv
       {
         ...interactive,
         ui: {
-          confirm: async (_title: string, body: string) => {
+          select: async (body: string) => {
             assert(body.includes("Tool: `mcp__demo_ha_config_set_helper`"));
             assert(
               body.includes(
@@ -381,7 +382,7 @@ test("blocks unchecked changes and offers one-time review only to the interactiv
               ),
             );
             assert(body.includes('helper_type: "group"\nadditional_flag: false'));
-            return true;
+            return "Approve";
           },
         },
       },
@@ -683,7 +684,7 @@ test("distinguishes a specific scope stop from missing user context without echo
   });
   assert.equal(notified, true);
   assert.equal(rejected.block, true);
-  assert.match(rejected.reason, /user did not approve/);
+  assert.match(rejected.reason, /the user denied it/);
 });
 
 test("resumes verified chat from the same branch without restoring a proposal or an approval", async (t) => {

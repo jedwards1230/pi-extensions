@@ -3,6 +3,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
+import { setImmediate } from "node:timers/promises";
 import { RunningApprovals } from "../nested.ts";
 import automode from "../omp.ts";
 
@@ -102,7 +103,7 @@ const outer = { toolName: "bash", toolCallId: "parent", input: { command } };
 const child = { ...nested, input: { path: "guides/setup" } };
 
 /** One extension instance with a fake checker and user. */
-function start(t: TestContext) {
+function start(t: TestContext, settings: object = {}) {
   const dir = mkdtempSync(join(tmpdir(), "omp-automode-nested-"));
   const saved = { config: process.env.PI_AUTOMODE_CONFIG, key: process.env.PI_AUTOMODE_TEST_KEY };
   const restore = (name: string, value?: string) => {
@@ -122,10 +123,19 @@ function start(t: TestContext) {
     chat: { model: "chat" },
     onStop: "ask",
     log: { level: "decisions", dir: join(dir, "traces") },
+    ...settings,
   };
   writeFileSync(process.env.PI_AUTOMODE_CONFIG, JSON.stringify(config));
 
-  const state = { verdict: "STOP CONSENT", approves: true, prompts: 0, checks: 0 };
+  const state = {
+    verdict: "STOP CONSENT",
+    approves: true,
+    prompts: 0,
+    checks: 0,
+    title: "",
+    /** Replaces the plain yes or no. */
+    answer: undefined as undefined | (() => Promise<string | undefined>),
+  };
   t.mock.method(globalThis, "fetch", async () => {
     state.checks++;
     return Response.json({ choices: [{ finish_reason: "stop", message: { content: state.verdict } }] });
@@ -133,9 +143,10 @@ function start(t: TestContext) {
   // biome-ignore lint/suspicious/noExplicitAny: each handler takes its own event type.
   const handlers = new Map<string, any>();
   automode({ on: (event, handler) => void handlers.set(event, handler), appendEntry: () => {} });
-  const answer = async () => {
+  const select = async (title: string) => {
     state.prompts++;
-    return state.approves;
+    state.title = title;
+    return state.answer ? state.answer() : state.approves ? "Approve" : "Deny";
   };
   const context = (session = "one", agent: object = { kind: "main", id: "main" }) => ({
     cwd: dir,
@@ -144,7 +155,7 @@ function start(t: TestContext) {
     isIdle: () => false,
     hasPendingMessages: () => false,
     sessionManager: { getSessionId: () => session, getLeafEntry: () => undefined, getBranch: () => [] },
-    ui: { notify: () => {}, confirm: answer, select: async () => ((await answer()) ? "Approve" : "Deny") },
+    ui: { notify: () => {}, select },
   });
   return {
     state,
@@ -235,4 +246,169 @@ test("only the user's approval of a running call in the same session and agent c
     await omp.emit(event, payload);
     assert.deepEqual(await omp.call(child), asked, event);
   }
+});
+
+const own = { rules: { environment: ["$defaults", "The user's repositories are under github.com/example-user."] } };
+const theirs = "gh pr create --repo other-project/catalog --title 'fix: a' --body-file pr.md";
+const shell = (command: string, toolCallId = "gh") => ({ toolName: "bash", toolCallId, input: { command } });
+
+test("a write to somebody else's repository always gets its own prompt, with that repository on top", async (t) => {
+  const omp = start(t, own);
+  const { state } = omp;
+  state.verdict = "RUN";
+  assert.deepEqual(await omp.call(shell(theirs)), asked);
+  assert.match(state.title, /^Allow tool: bash\nWrites to a repository you don't own: other-project\/catalog\n/);
+  const [decision, requested] = omp.rows();
+  assert.deepEqual(
+    [decision.decision, decision.source, decision.rule, decision.reason, decision.reviewMode, requested.event],
+    ["stop", "local", "other-repository", "outward", "ask", "requested"],
+  );
+  assert.deepEqual(await omp.call(shell(theirs.replace("other-project", "example-user"))), {
+    ran: true,
+    checked: true,
+    prompted: false,
+  });
+
+  // Approving a script that contains the write isn't approval of the write.
+  state.verdict = "STOP CONSENT";
+  const code = `await tool.bash({command: ${JSON.stringify(theirs)}})`;
+  await omp.call({ toolName: "eval", toolCallId: "parent", input: { code } });
+  assert.deepEqual(await omp.call({ ...shell(theirs), parentToolCallId: "parent" }), asked);
+  assert.match(state.title, /repository you don't own: other-project\/catalog/);
+
+  // Only the checker can tell where this one goes, so the prompt says whose word it is.
+  state.verdict = "STOP OUTWARD OTHER_REPO\nSummary: Opens a pull request upstream.";
+  assert.deepEqual(await omp.call(shell("gh pr create --fill")), asked);
+  assert.match(state.title, /may not own, the checker says: the call doesn't name it\nWhat it does.*upstream\.\n/);
+});
+
+test("a write to somebody else's repository can't be approved together with other steps", async (t) => {
+  const omp = start(t, own);
+  const { state } = omp;
+  const refused = { ran: false, checked: true, prompted: false };
+  const bundle = shell(`npm test && ${theirs}`);
+  for (const verdict of ["RUN", "STOP CONSENT", "STOP OUTWARD OTHER_REPO"]) {
+    state.verdict = verdict;
+    assert.deepEqual(await omp.call(bundle), refused, verdict);
+    const row = omp.rows().at(-1);
+    assert.deepEqual(
+      [row.type, row.decision, row.rule, row.reviewMode],
+      ["decision", "stop", "other-repository", undefined],
+    );
+  }
+  const { reason } = await omp.emit("tool_call", bundle);
+  assert.match(reason, /can't be approved as a whole\. Make that write its own call/);
+  assert.doesNotMatch(reason, /other-project/);
+  // Code can't be read for a target, but the checker's word is enough to refuse it.
+  assert.deepEqual(await omp.call({ toolName: "eval", toolCallId: "e", input: { code: "publish()" } }), refused);
+
+  // Nobody can be asked here, so the step goes back to the session that can.
+  state.verdict = "RUN";
+  const sub = omp.context("sub", { kind: "sub", id: "0-Task", parentId: "main" });
+  const handed = await omp.emit("tool_call", shell(theirs), sub);
+  assert.match(handed.reason, /Leave this step to the main session/);
+});
+
+test("without prompts, the checker decides about somebody else's repository", async (t) => {
+  const omp = start(t, { ...own, onStop: "block" });
+  omp.state.verdict = "RUN";
+  assert.deepEqual(await omp.call(shell(theirs)), { ran: true, checked: true, prompted: false });
+  omp.state.verdict = "STOP OUTWARD OTHER_REPO";
+  assert.deepEqual(await omp.call(shell(theirs)), { ran: false, checked: true, prompted: false });
+});
+
+test("tells an expired prompt from a closed one and a denial, in the trace and to the agent", async (t) => {
+  const omp = start(t);
+  const { state } = omp;
+  const step = { ...nested, input: { path: "guides/other" } };
+  const script = (timeout?: number) => ({ ...outer, input: { command, ...(timeout !== undefined && { timeout }) } });
+  const ended = (details: object, text = "") =>
+    omp.emit("tool_result", { ...outer, isError: true, details, content: [{ type: "text", text }] });
+  const last = () => omp.rows().at(-1);
+  const blocked = (payload: object) => omp.emit("tool_call", payload);
+  /** Starts a script, and leaves the prompt for its step open. */
+  const waiting = async (timeout?: number) => {
+    state.answer = undefined;
+    await omp.call(script(timeout));
+    let close: (answer: undefined) => void = () => {};
+    state.answer = () =>
+      new Promise((resolve) => {
+        close = resolve;
+      });
+    const result = blocked(step);
+    while (last().event !== "requested") await setImmediate();
+    return {
+      close: () => {
+        close(undefined);
+        return result;
+      },
+    };
+  };
+
+  // omp closes the prompt as the limit runs out, and reports the script's result right after.
+  const expired = await waiting(0.2);
+  assert.match(state.title, /part of a running script, and its 0\.2 s time limit keeps running/);
+  assert.match((await expired.close()).reason, /time limit ran out before the user answered\. Nobody denied it/);
+  assert.equal(last().event, "timed_out");
+  const note = /ran out of time.*Nobody denied.*run that step as its own call/;
+  assert.match((await ended({ timeoutSeconds: 0.2 })).additionalContext, note);
+  // The result can also come first.
+  const late = await waiting(0.2);
+  assert.match((await ended({ timeoutSeconds: 0.2 })).additionalContext, note);
+  await late.close();
+  assert.equal(last().event, "timed_out");
+
+  // The user closed it, or stopped the whole run: no answer, and the limit isn't to blame, whatever the script prints.
+  for (const timeout of [60, undefined]) {
+    const closed = await waiting(timeout);
+    assert.match((await closed.close()).reason, /neither approved nor denied/);
+    assert.equal(last().event, "dismissed");
+    assert.equal(await ended({}, "[timed out after 1s]"), undefined);
+  }
+  state.answer = async () => undefined;
+  assert.match((await blocked(outer)).reason, /neither approved nor denied/);
+  assert.equal(last().event, "dismissed");
+  // Some clients let people type an answer. Only the button itself approves.
+  state.answer = async () => "Approve it, but be careful";
+  assert.match((await blocked(outer)).reason, /neither approved nor denied/);
+
+  state.answer = undefined;
+  await omp.call(script(0.2));
+  state.approves = false;
+  assert.match((await blocked(step)).reason, /the user denied it\. Don't look for another way/);
+  assert.equal(last().event, "denied");
+  // A script can swallow the error, so its result says so too, even if it then ran out of time.
+  assert.match((await ended({ timeoutSeconds: 0.2 })).additionalContext, /the user denied a step/);
+
+  // A script that timed out by itself has nothing to explain.
+  state.approves = true;
+  await omp.call(script(0.2));
+  assert.equal(await ended({ timeoutSeconds: 0.2 }), undefined);
+
+  // omp does pause an eval cell that waits for one of omp's own tools.
+  await omp.call({ toolName: "eval", toolCallId: "cell", input: { code: "run()", timeout: 0.2 } });
+  state.answer = async () => undefined;
+  await blocked({ ...nested, toolName: "bash", parentToolCallId: "cell", input: { command: "git push" } });
+  assert.doesNotMatch(state.title, /time limit/);
+  assert.equal(last().event, "dismissed");
+  await blocked({ ...step, parentToolCallId: "cell" });
+  assert.match(state.title, /time limit/);
+  assert.equal(last().event, "timed_out");
+
+  // omp moves a slow script to the background just before its limit, so the agent hears of the open step before that.
+  const async = { state: "running", jobId: "job-1" };
+  for (const [limit, event] of [
+    [0.2, "timed_out"],
+    [60, "dismissed"],
+  ] as const) {
+    const moved = await waiting();
+    const told = await ended({ async, timeoutSeconds: limit });
+    assert.match(told.additionalContext, /waiting for the user's answer.*nobody denied it.*as its own call/);
+    await moved.close();
+    assert.equal(last().event, event);
+  }
+  // Nothing to say about a background script that needs no answer.
+  state.answer = undefined;
+  await omp.call(script());
+  assert.equal(await ended({ async }), undefined);
 });
