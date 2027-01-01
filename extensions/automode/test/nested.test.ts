@@ -86,6 +86,11 @@ test("does not cover a tool or argument the user could not see", () => {
     [{ code: "await notes.page.edit({path: 'a', force: false})" }, "mcp__notes_page_edit", { path: "a", force: true }],
     [{ command: "mcp-notes page edit a --no-force" }, "mcp__notes_page_edit", { path: "a", force: true }],
     [{ code: "await notes.page.edit({path: 'a', level: 30})" }, "mcp__notes_page_edit", { path: "a", level: 3 }],
+    // The call is only there when separate approved arguments are read as one text.
+    [{ command: "notes.page.edit(force:", note: "true)" }, "mcp__notes_page_edit", { force: true }],
+    [{ command: "notes.page.edit('guides", note: "setup')" }, "mcp__notes_page_edit", { path: "guides\nsetup" }],
+    [{ command: "mcp-notes page edit", note: "guides/setup" }, "mcp__notes_page_edit", { path: "guides/setup" }],
+    [{ args: ["mcp-notes page edit", "guides/setup"] }, "mcp__notes_page_edit", { path: "guides/setup" }],
   ] as const) {
     assert.equal(covers(approved, tool, input), false, JSON.stringify([approved, input]));
   }

@@ -1,8 +1,8 @@
 /**
  * Lets a one-time approval cover the tool calls the approved call makes, so that one decision isn't asked twice.
  * The user approved the text in the prompt, and a script can build a call that never appeared there. So a nested
- * call is covered only if that text calls its tool and holds every one of its arguments. Anything else, including
- * an argument computed at run time, gets the normal check.
+ * call is covered only if one approved argument calls its tool and holds every one of its arguments. Anything else,
+ * including an argument computed at run time, gets the normal check.
  */
 
 /** Identifies a call among all agents that share the process. */
@@ -68,6 +68,7 @@ function holds(text: string, value: string): boolean {
   return new RegExp(value === "" || /\s/.test(value) ? quoted : `${quoted}|${word}`).test(text);
 }
 
+/** Whether one approved argument, in any of its readings, has the whole call. */
 function shows(texts: readonly string[], tool: string, input: unknown): boolean {
   return (
     texts.some((text) => callsTool(text, tool)) &&
@@ -79,26 +80,31 @@ function shows(texts: readonly string[], tool: string, input: unknown): boolean 
 
 /** Calls the user approved in one-time review that are still running. */
 export class RunningApprovals {
-  /** The approved text, as shown and with string escapes read. */
-  readonly #texts = new Map<string, readonly string[]>();
+  /**
+   * Each approved argument on its own, as shown and with string escapes read. They are never joined: a call pieced
+   * together from two arguments isn't one the user saw.
+   */
+  readonly #arguments = new Map<string, readonly (readonly string[])[]>();
   readonly #key = ({ session, agentId, call }: CallRef) => JSON.stringify([session, agentId, call]);
 
   add(ref: CallRef, input: unknown): void {
-    const shown = [...values(input)].map(([, value]) => String(value)).join("\n");
-    this.#texts.set(this.#key(ref), [shown, readEscapes(shown)]);
+    const shown = [...values(input)].map(([, value]) => String(value));
+    this.#arguments.set(
+      this.#key(ref),
+      shown.map((text) => [text, readEscapes(text)]),
+    );
   }
 
   /** The call ended, or a new call reuses its id. */
   end(ref: CallRef): void {
-    this.#texts.delete(this.#key(ref));
+    this.#arguments.delete(this.#key(ref));
   }
 
   clear(): void {
-    this.#texts.clear();
+    this.#arguments.clear();
   }
 
   covers(parent: CallRef, tool: string, input: unknown): boolean {
-    const texts = this.#texts.get(this.#key(parent));
-    return texts !== undefined && shows(texts, tool, input);
+    return this.#arguments.get(this.#key(parent))?.some((texts) => shows(texts, tool, input)) ?? false;
   }
 }

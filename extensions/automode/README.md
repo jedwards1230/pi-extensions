@@ -133,8 +133,8 @@ These are instructions to a model, not fixed rules. A model can still stop a cov
 
 `bash` and `eval` can call other tools, and omp checks each of those calls too. After you approve a call in one-time
 review, the calls it makes run without a second check if the text you approved shows them in full: a call to that tool
-and every argument, each as a whole quoted string or a whole word. Flags must appear with their name. A tool that is
-only mentioned doesn't count.
+and every argument, each as a whole quoted string or a whole word. All of it must be in one argument of the approved
+call, such as its command or its code. Flags must appear with their name. A tool that is only mentioned doesn't count.
 
 A script can also build a call while it runs, from a file, a variable or a response. You never saw those arguments,
 so such a call gets the normal check and may prompt again. Approving by tool name alone would save more prompts, but
