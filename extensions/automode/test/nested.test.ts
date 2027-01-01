@@ -47,6 +47,8 @@ test("covers a nested call whose tool and arguments were all in the approved tex
       { tags: [], after: null, text: "" },
     ],
     [{ command: "mcp-notes page list" }, "mcp__notes_page_list", {}],
+    [{ command: "cd notes && mcp-notes page list | head" }, "mcp__notes_page_list", {}],
+    [{ code: "await tool['mcp__notes_page_list']({})" }, "mcp__notes_page_list", {}],
   ] as const) {
     assert.equal(covers(approved, tool, input), true, JSON.stringify(approved));
   }
@@ -59,6 +61,12 @@ test("does not cover a tool or argument the user could not see", () => {
     [{ code: "await notes.page.edit_all({path: 'a'})" }, "mcp__notes_page_edit", { path: "a" }],
     [{ code: "await my_notes.page.edit({path: 'a'})" }, "mcp__notes_page_edit", { path: "a" }],
     [{ command: 'for t in page_edit page_delete; do mcp-notes "$t" a; done' }, "mcp__notes_page_delete", { path: "a" }],
+    // The tool is only mentioned, not called.
+    [{ command: "python3 tidy.py # not mcp-notes page delete a" }, "mcp__notes_page_delete", { path: "a" }],
+    [{ command: "echo mcp-notes page purge; python3 tidy.py" }, "mcp__notes_page_purge", {}],
+    [{ code: "// never use notes.page.purge here\nawait tidy()" }, "mcp__notes_page_purge", {}],
+    [{ code: "log('about to bash', 'ls')" }, "bash", { command: "ls" }],
+    [{ command: "bash ls" }, "bash", { command: "ls" }],
     // The argument is computed at run time.
     [{ command: 'mcp-notes page edit "$(cat target)"' }, "mcp__notes_page_edit", { path: "guides/setup" }],
     [{ code: "await tool.bash({command: atob('cm0gLXIgL2RhdGE=')})" }, "bash", { command: "rm -r /data" }],

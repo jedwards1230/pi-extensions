@@ -132,13 +132,15 @@ These are instructions to a model, not fixed rules. A model can still stop a cov
 ### Calls made by an approved call
 
 `bash` and `eval` can call other tools, and omp checks each of those calls too. After you approve a call in one-time
-review, the calls it makes run without a second check if the text you approved shows them in full: the tool's name
-and every argument, each as a whole quoted string or a whole word. Flags must appear with their name.
+review, the calls it makes run without a second check if the text you approved shows them in full: a call to that tool
+and every argument, each as a whole quoted string or a whole word. Flags must appear with their name. A tool that is
+only mentioned doesn't count.
 
 A script can also build a call while it runs, from a file, a variable or a response. You never saw those arguments,
 so such a call gets the normal check and may prompt again. Approving by tool name alone would save more prompts, but
 it would also let an approved script delete or send something the prompt didn't show. Argument names are not
-compared, except for flags, so read a prompt for what its values could be used for.
+compared, except for flags, and the script isn't parsed, so a call written out in a comment or a string counts as
+shown. Read a prompt for everything in it, not only for what looks like the main step.
 
 This applies only while the approved call is running, in the same session and agent. It ends when the call returns
 (including when omp moves a shell command to the background), when you send a message, and when the run ends. It does

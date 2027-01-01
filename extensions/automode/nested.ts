@@ -1,7 +1,7 @@
 /**
  * Lets a one-time approval cover the tool calls the approved call makes, so that one decision isn't asked twice.
  * The user approved the text in the prompt, and a script can build a call that never appeared there. So a nested
- * call is covered only if that text names its tool and holds every one of its arguments. Anything else, including
+ * call is covered only if that text calls its tool and holds every one of its arguments. Anything else, including
  * an argument computed at run time, gets the normal check.
  */
 
@@ -33,14 +33,21 @@ const readEscapes = (text: string) =>
 
 const literal = (text: string) => text.replace(/[\\^$.*+?()[\]{}|/-]/g, "\\$&");
 
-/** `mcp__notes_page_edit` is also `notes.page.edit(` in code and `mcp-notes page edit` in a shell. */
-function namesTool(text: string, tool: string): boolean {
+/**
+ * Whether `text` calls the tool, rather than only mentioning it. `mcp__notes_page_edit` is `notes.page.edit(` or
+ * `tool.mcp__notes_page_edit(` in code and `mcp-notes page edit` in a shell. This doesn't parse the script, so a
+ * call written out in a comment or a string still counts.
+ */
+function callsTool(text: string, tool: string): boolean {
   const parts = tool
     .replace(/^mcp__/, "")
     .split("_")
     .filter(Boolean)
     .map(literal);
-  return parts.length > 0 && new RegExp(`(?<![\\w-])(?:mcp(?:__|-))?${parts.join("[ ._-]{1,2}")}(?![\\w-])`).test(text);
+  const name = parts.join("[ ._-]{1,2}");
+  const code = `(?<![\\w-])(?:mcp__)?${name}(?:["'\`]\\])?\\(`;
+  const shell = `(?<=^|[;&|(\`]|\\b(?:do|then|else)\\s)\\s*mcp-${name}(?![\\w-])`;
+  return parts.length > 0 && new RegExp(tool.startsWith("mcp__") ? `${code}|${shell}` : code, "m").test(text);
 }
 
 /** A bare `true` says nothing, so a flag has to appear with its name: `force: true`, `"force":true`, `--force`. */
@@ -63,7 +70,7 @@ function holds(text: string, value: string): boolean {
 
 function shows(texts: readonly string[], tool: string, input: unknown): boolean {
   return (
-    texts.some((text) => namesTool(text, tool)) &&
+    texts.some((text) => callsTool(text, tool)) &&
     [...values(input)].every(([name, value]) =>
       texts.some((text) => (typeof value === "boolean" ? setsFlag(text, name, value) : holds(text, String(value)))),
     )
