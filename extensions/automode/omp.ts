@@ -381,9 +381,9 @@ function restoreDirectMessages(ctx: Context, limits: AutomodeConfig["context"]):
     if (message.role === "toolResult" && message.toolName === "ask") break;
     if (message.role !== "user") continue;
     const text = directUserText(message);
-    const { user, notice } = received(text ?? "");
+    const { user, notice, unclear } = received(text ?? "");
     // Software wrote this one, so it can't have changed what the user said before it.
-    if (notice !== undefined && user === undefined) continue;
+    if (notice !== undefined && user === undefined && !unclear) continue;
     // Don't step past unknown user-role content that could have changed or revoked the scope.
     if (
       !text ||
@@ -393,6 +393,7 @@ function restoreDirectMessages(ctx: Context, limits: AutomodeConfig["context"]):
     )
       break;
     restored.push(user);
+    if (unclear) break;
   }
   return restored.reverse();
 }
@@ -674,7 +675,7 @@ export default function (omp: OmpExtension): void {
     state.pendingDirect = state.formSelection = undefined;
     const { user, notice } = received(event.prompt);
     state.notice = notice && clip(notice, context.userMessageChars);
-    // Software wrote all of it. It isn't the user's word, and what they said before still stands.
+    // None of it is certain to be the user's word, and what they said before still stands.
     if (notice !== undefined && user === undefined) return informed;
     if (!submitted || !user || event.prompt.trim() !== submitted.text) {
       state.messages.length = 0;

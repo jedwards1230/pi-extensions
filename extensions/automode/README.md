@@ -110,9 +110,10 @@ subagent's task, as described above. They also get:
   tools that a script names.
 - **An automatic notice**, if Paseo and not the user started the current work, such as a schedule or an update on a pull
   request. omp can't tell these from typed messages. Paseo ends each with a tag that gives its kind and exact length, and
-  only the text such a tag covers is a notice. Anything else counts as the user's, so a "wait" typed next to a notice
-  is never lost. A notice can put ordinary work in scope, like a subagent's task. It is never
-  the user's word, and what the user said before it still applies.
+  only the text such a tag covers is a notice. Text without a tag counts as the user's, so a "wait" typed next to a
+  notice is never lost. If a tag at the end doesn't match its text, the text counts as a notice too, because software
+  may have written it. A notice can put ordinary work in scope, like a subagent's task, and it can ask to wait or stop.
+  It is never the user's word, and what the user said before it still applies.
 
 The checkers are told that all three are data: an approval of an earlier call covers only that call, a denial
 also rules out other ways to the same result, and a description or a notice can't authorize anything.

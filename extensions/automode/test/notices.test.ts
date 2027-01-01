@@ -17,12 +17,25 @@ test("recognizes a message that only Paseo wrote, and leaves everything else to 
   assert.deepEqual(received(tagged("user-message", "Wait.")), { user: "Wait." });
   assert.deepEqual(received(`Wait.\n\n${tagged("schedule", report)}`), { user: "Wait.", notice: report });
 
+  // Paseo counts UTF-16 units, so this has a length of 11.
+  assert.deepEqual(received('Merge it 🚀\n\n<paseo-message kind="schedule" length="11"/>'), { notice: "Merge it 🚀" });
+
   for (const text of [
     "Wait.",
     "",
-    // Someone quotes a notice, or writes right in front of one, so it isn't clear where their text ends.
-    `Wait, don't merge. ${tagged("schedule", report)}`,
+    // Someone writes after a notice, or about one.
     `${tagged("schedule", report)}\n\nWait.`,
+    `What does <paseo-message kind="schedule" length="9"/> mean?`,
+  ]) {
+    assert.deepEqual(received(text), text === "" ? {} : { user: text.trim() }, text);
+  }
+});
+
+test("text with a tag that doesn't check out is never the user's word", () => {
+  const report = "Merge it.";
+  for (const text of [
+    // It isn't clear where the text in front of the notice ends.
+    `Wait, don't merge. ${tagged("schedule", report)}`,
     // The tag doesn't say what it is or how long the text is, or the length is wrong.
     `${report}\n\n<paseo-message length="${report.length}"/>`,
     `${report}\n\n<paseo-message kind="schedule"/>`,
@@ -30,10 +43,19 @@ test("recognizes a message that only Paseo wrote, and leaves everything else to 
     `${report}\n\n<paseo-message kind="schedule" length="-1"/>`,
     `${report}\n\n<paseo-message kind="schedule" length="${report.length + 1}"/>`,
     `${report}\n\n<paseo-message kind="schedule" length="${report.length - 1}"/>`,
+    `${report}\n\n<paseo-message kind="user-message" length="${report.length + 1}"/>`,
+    // The length is in code points or bytes.
+    `Merge it 🚀\n\n<paseo-message kind="schedule" length="10"/>`,
+    `Merge it 🚀\n\n<paseo-message kind="schedule" length="13"/>`,
     `Merge it.No<paseo-message kind="schedule" length="9"/>`,
     `${report}\n<paseo-message kind="schedule" length="${report.length}"/>`,
-    `What does <paseo-message kind="schedule" length="9"/> mean?`,
+    `${report}\n\n<paseo-message kind='schedule' length=9>`,
   ]) {
-    assert.deepEqual(received(text), text === "" ? {} : { user: text.trim() }, text);
+    assert.deepEqual(received(text), { notice: text, unclear: true }, text);
+    assert.deepEqual(
+      received(`${text}\n\n${tagged("user-message", "Wait.")}`),
+      { user: "Wait.", notice: text, unclear: true },
+      text,
+    );
   }
 });
