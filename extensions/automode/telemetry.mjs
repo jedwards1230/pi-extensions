@@ -21,6 +21,104 @@ const POLICY_HASH = /^[0-9a-f]{64}$/;
 const COMMIT = /^[0-9a-f]{40}$/;
 const REVIEW_REASONS = new Set(["consent", "unaskedChange", "leak", "weaken", "outward", "unspecified"]);
 const REVIEW_RESULTS = new Set(["approved", "not_approved", "error"]);
+// Exact public names only. Never derive a label from a custom tool name or prefix.
+const OMP_TOOLS = new Set([
+  // OMP core tools
+  "ask",
+  "ast_edit",
+  "ast_grep",
+  "bash",
+  "browser",
+  "debug",
+  "edit",
+  "eval",
+  "find",
+  "git",
+  "glob",
+  "grep",
+  "ls",
+  "lsp",
+  "read",
+  "task",
+  "think",
+  "todo",
+  "wait",
+  "web_search",
+  "write",
+  "yield",
+  // Paseo native registry
+  "speak",
+  "browser_list_hosts",
+  "browser_list_tabs",
+  "browser_new_tab",
+  "browser_snapshot",
+  "browser_click",
+  "browser_fill",
+  "browser_wait",
+  "browser_type",
+  "browser_keypress",
+  "browser_navigate",
+  "browser_back",
+  "browser_forward",
+  "browser_reload",
+  "browser_screenshot",
+  "browser_upload",
+  "browser_hover",
+  "browser_select",
+  "browser_drag",
+  "browser_logs",
+  "browser_evaluate",
+  "browser_scroll",
+  "browser_resize",
+  "browser_close_tab",
+  "list_hosts",
+  "create_workspace",
+  "list_workspaces",
+  "inspect_workspace",
+  "archive_workspace",
+  "rename_workspace",
+  "update_workspace",
+  "create_agent",
+  "send_agent_prompt",
+  "subscribe_agent",
+  "unsubscribe_agent",
+  "list_agent_subscriptions",
+  "get_agent_status",
+  "get_agent_activity",
+  "list_agents",
+  "cancel_agent",
+  "archive_agent",
+  "kill_agent",
+  "update_agent",
+  "set_agent_mode",
+  "list_pending_permissions",
+  "respond_to_permission",
+  "list_providers",
+  "list_models",
+  "list_profiles",
+  "inspect_provider",
+  "list_workspace_scripts",
+  "start_workspace_script",
+  "stop_workspace_script",
+  "list_terminals",
+  "create_terminal",
+  "kill_terminal",
+  "capture_terminal",
+  "send_terminal_keys",
+  "create_schedule",
+  "create_heartbeat",
+  "delete_heartbeat",
+  "list_schedules",
+  "inspect_schedule",
+  "pause_schedule",
+  "resume_schedule",
+  "delete_schedule",
+  "update_schedule",
+  "schedule_logs",
+  "run_schedule_once",
+  "subscribe_change_request",
+  "unsubscribe_change_request",
+]);
 const CHECK_FAILURES = new Set([
   "credential-in-input",
   "deadline",
@@ -78,7 +176,15 @@ function projectReview(row) {
   if (event === "requested") {
     if (ms !== undefined) return;
   } else if (!REVIEW_RESULTS.has(event) || !Number.isSafeInteger(ms) || ms < 0) return;
-  return { kind: "review", agent: "omp", reason, event, ...(ms === undefined ? {} : { ms }), ...recordedVersions(row) };
+  return {
+    kind: "review",
+    agent: "omp",
+    reason,
+    event,
+    ...(ms === undefined ? {} : { ms }),
+    ...recordedVersions(row),
+    ...(OMP_TOOLS.has(row.tool) && { tool: row.tool }),
+  };
 }
 
 function projectGuard({ request, guard, reason, event, ms }) {
@@ -191,12 +297,18 @@ function* project(agent, record) {
       yield projected;
     }
   }
-  if (row.source === "judge") yield { ...decision("omp", result, "jev"), ...recorded, ...review };
-  else if (row.source === "chat") {
-    yield { ...decision("omp", result, judge ? "fallback" : "haiku"), ...recorded, ...review };
-  } else if (row.source === "local" || (row.source === undefined && result === "skip")) {
-    yield { ...decision("omp", result, "local"), ...recorded };
-  }
+  let route;
+  if (row.source === "judge") route = "jev";
+  else if (row.source === "chat") route = judge ? "fallback" : "haiku";
+  else if (row.source === "local" || (row.source === undefined && result === "skip")) route = "local";
+  else return;
+  yield {
+    ...decision("omp", result, route),
+    ...recorded,
+    ...(route !== "local" && review),
+    ...(OMP_TOOLS.has(row.tool) && { tool: row.tool }),
+    ...(result === "block" && REVIEW_REASONS.has(row.reason) && { reason: row.reason }),
+  };
 }
 
 // Pin each parent while opening its immediate child. O_NOFOLLOW alone on a full

@@ -143,7 +143,8 @@ Visible assistant text can still quote private data: use only a proxy and provid
 that data. The extension writes the excerpt only to `full` check traces, alongside the other
 selected context and model requests. `decisions` keeps metadata only; `off` keeps no traces. Both
 `decisions` and `full` record the configured checker model, explicitly selected chat effort,
-reported token counts, and a fixed category for a failed check when available.
+reported token counts, a fixed category for a failed check when available, and a fixed stop reason
+on blocked decisions.
 
 This is a model-based approval check, not a sandbox. It only sees calls routed through omp's `tool_call` hook in sessions that load the extension. omp can omit extensions in restricted subagents and when explicitly launched without extensions. The check cannot constrain what an approved shell process or an approved tool does internally. Do not combine it with extensions that rewrite the checked tool inputs. Keep native approval rules and hard denies for consequential operations; an approval by auto mode does not satisfy a separate native approval prompt. Thresholds are starting points, not a production accuracy claim for this prompt and configuration.
 
@@ -212,6 +213,15 @@ OMP `decision` events include `review_mode: "ask"` for successful classifier che
 main sessions where a stop can trigger a prompt. Use these as the denominator for the prompt rate;
 skips, checker errors, headless sessions, and older traces are not eligible.
 
+OMP decisions and one-time reviews can also include `tool`: an exact name from a fixed list of
+public OMP and built-in Paseo tools, such as `bash`, `edit`, `eval`, `read`, `browser_snapshot`,
+`create_heartbeat`, or `delete_heartbeat`. Unlisted names (including custom MCP tools) and missing
+names are omitted without dropping the event. Pi and harness guard events do not include `tool`.
+
+OMP decisions with `outcome: "block"` include `reason` when the trace has a valid stop category
+from the same list as review reasons below. New traces use `unspecified` for a bare chat stop.
+Older traces without a reason and traces with an unrecognized reason still count as blocks.
+
 OMP one-time reviews emit `kind: "review"`, `agent: "omp"`, and a fixed `reason`: `consent`,
 `unaskedChange`, `leak`, `weaken`, `outward`, or `unspecified`. `event: "requested"` records an
 attempt to open the prompt even if no answer follows. `approved`, `not_approved` (No or dismissal),
@@ -233,8 +243,8 @@ share a `request`. `guard` is one of the three names above, never `multiple`. `c
 guard hit its time limit), `error` (it crashed, needed a missing program, or gave an unusable answer), or
 `policy` (it answered with a deny).
 
-No tools, arguments, prompts, responses, paths, timestamps, policy text or raw errors appear in the
-stream. The guard request UUID is the only per-request identifier exported; a session ID in a guard
+No tool names outside the fixed list, arguments, prompts, responses, paths, timestamps, policy text
+or raw errors appear in the stream. The guard request UUID is the only per-request identifier exported; a session ID in a guard
 record stays in the local file. Unknown records,
 malformed JSON and lines over 256 KiB are ignored. On the first successful
 scan, complete records already present are skipped. A bounded, unfinished line is held until
