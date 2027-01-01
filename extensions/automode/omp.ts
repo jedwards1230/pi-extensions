@@ -691,10 +691,15 @@ export default function (omp: OmpExtension): void {
       const error = oversized ? "action-too-large" : !key ? "missing-credential" : undefined;
       const verdict = key && !error ? await decide(cfg, key, action, attempts) : undefined;
       const canReview = cfg.onStop === "ask" && ctx.hasUI && ctx.agent.kind === "main";
+      const category =
+        verdict?.decision === "stop"
+          ? ((verdict.source === "judge" ? verdict.signal : verdict.category) ?? "unspecified")
+          : undefined;
       const recorded = audit({
         type: "decision",
         decision: verdict?.decision ?? "error",
         source: verdict?.source ?? "local",
+        ...(category !== undefined && { reason: category }),
         ...(canReview && verdict && verdict.decision !== "error" && { reviewMode: "ask" }),
         error,
         ms: Math.round(performance.now() - started),
@@ -719,9 +724,8 @@ export default function (omp: OmpExtension): void {
         canReview,
       );
       if (canReview) {
-        const category = verdict.source === "judge" ? verdict.signal : verdict.category;
         const native = nativeApproval(action.proposed_action, reason);
-        const review = { type: "review", reason: category ?? "unspecified" };
+        const review = { type: "review", reason: category };
         if (!audit({ ...review, event: "requested" })) return block(traceFailure);
         const prompted = performance.now();
         let approved: boolean;

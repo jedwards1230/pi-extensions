@@ -155,10 +155,12 @@ test("blocks unchecked changes and offers one-time review only to the interactiv
   const { row } = JSON.parse(trace);
   assert.equal(row.decision, "stop");
   assert.equal(row.source, "judge");
+  assert.equal(row.reason, "weaken");
+  assert.equal(row.tool, "write");
   assert.equal(row.attempts[0].scores.weaken, 0.9);
   assert.equal(row.attempts[0].model, "jev");
   assert.deepEqual(row.attempts[0].usage, { input_tokens: 250, cache_read_tokens: 0 });
-  assert.doesNotMatch(trace, /reason|signal|private-note\.txt|synthetic-check-key|UNTRUSTED_PROVIDER_TEXT/);
+  assert.doesNotMatch(trace, /signal|private-note\.txt|synthetic-check-key|UNTRUSTED_PROVIDER_TEXT/);
 
   const unsafeTrace = setup({ ...config, log: { level: "decisions", dir: configPath } });
   respond = () => chat("RUN");
@@ -256,6 +258,20 @@ test("blocks unchecked changes and offers one-time review only to the interactiv
     assert.equal(await review({ ...change, toolName: "read" }, interactive), undefined);
 
     const entries = rows();
+    assert.deepEqual(
+      entries.filter((r) => r.type === "decision").map((r) => [r.decision, r.tool, r.reason]),
+      [
+        ["run", "write", undefined],
+        ["stop", "write", "consent"],
+        ["stop", "write", "unspecified"],
+        ["stop", "write", "weaken"],
+        ["stop", "write", "weaken"],
+        ["stop", "write", "weaken"],
+        ["stop", "write", "weaken"],
+        ["error", "write", undefined],
+        ["skip", "read", undefined],
+      ],
+    );
     assert.deepEqual(
       entries.filter((r) => r.reviewMode === "ask").map((r) => r.decision),
       ["run", "stop", "stop", "stop"],

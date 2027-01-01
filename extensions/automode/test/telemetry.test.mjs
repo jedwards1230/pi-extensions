@@ -64,7 +64,7 @@ test("projects only allowlisted decision and check values from both source forma
   await writeFile(
     f.piLog,
     jsonl(
-      { ...pi("classifier", "allow"), tool: privateText, decisionId: privateText, summary: privateText },
+      { ...pi("classifier", "allow"), tool: "bash", reason: "consent", decisionId: privateText, summary: privateText },
       pi("permissions.deny", "block"),
       pi("read-only", "allow"),
       pi("permissions.allow", "allow"),
@@ -262,15 +262,25 @@ test("exports omp review counts and wait times without exporting request content
   await writeFile(
     f.ompLog,
     jsonl(
-      omp({ decision: "run", source: "chat", reviewMode: "ask", policy }),
-      omp({ decision: "stop", source: "judge", reviewMode: "ask", policy }),
-      omp({ decision: "error", source: "chat", reviewMode: "ask" }),
-      omp({ decision: "skip", reviewMode: "ask" }),
-      omp({ decision: "run", source: "chat", reviewMode: privateText }),
-      review({ event: "requested", args: { input: privateText } }),
-      review({ event: "approved", ms: 160_000 }),
+      omp({ decision: "run", source: "chat", reviewMode: "ask", policy, tool: "eval", reason: "leak" }),
+      omp({
+        decision: "stop",
+        source: "judge",
+        reviewMode: "ask",
+        policy,
+        tool: "delete_heartbeat",
+        reason: "consent",
+      }),
+      omp({ decision: "error", source: "chat", reviewMode: "ask", tool: "git", reason: "leak" }),
+      omp({ decision: "skip", reviewMode: "ask", tool: "read", reason: "leak" }),
+      omp({ decision: "run", source: "chat", reviewMode: privateText, tool: `browser_${privateText}` }),
+      omp({ decision: "stop", source: "chat", tool: "create_heartbeat", reason: privateText }),
+      omp({ decision: "stop", source: "judge", tool: "bash\n", reason: ["weaken"] }),
+      omp({ decision: "run", source: "local", tool: "edit" }),
+      review({ event: "requested", tool: "delete_heartbeat", args: { input: privateText } }),
+      review({ event: "approved", tool: "delete_heartbeat", ms: 160_000 }),
       review({ event: "not_approved", reason: "unspecified", ms: 0 }),
-      review({ event: "error", reason: "weaken", ms: 12, error: privateText }),
+      review({ event: "error", reason: "weaken", tool: `mcp__demo__${privateText}`, ms: 12, error: privateText }),
       review({ approved: true }),
       review({ event: privateText }),
       review({ event: "approved", reason: privateText, ms: 44 }),
@@ -286,13 +296,16 @@ test("exports omp review counts and wait times without exporting request content
   const projected = { runtime, kind: "review", agent: "omp", policy: "abcd1234" };
   const eligible = { review_mode: "ask", policy: "abcd1234" };
   assert.deepEqual(f.drain(), [
-    { ...decision("omp", "allow", "haiku"), ...eligible },
-    { ...decision("omp", "block", "jev"), ...eligible },
-    decision("omp", "error", "haiku"),
-    decision("omp", "skip", "local"),
+    { ...decision("omp", "allow", "haiku"), ...eligible, tool: "eval" },
+    { ...decision("omp", "block", "jev"), ...eligible, tool: "delete_heartbeat", reason: "consent" },
+    { ...decision("omp", "error", "haiku"), tool: "git" },
+    { ...decision("omp", "skip", "local"), tool: "read" },
     decision("omp", "allow", "haiku"),
-    { ...projected, reason: "consent", event: "requested" },
-    { ...projected, reason: "consent", event: "approved", ms: 160_000 },
+    { ...decision("omp", "block", "haiku"), tool: "create_heartbeat" },
+    decision("omp", "block", "jev"),
+    { ...decision("omp", "allow", "local"), tool: "edit" },
+    { ...projected, reason: "consent", event: "requested", tool: "delete_heartbeat" },
+    { ...projected, reason: "consent", event: "approved", tool: "delete_heartbeat", ms: 160_000 },
     { ...projected, reason: "unspecified", event: "not_approved", ms: 0 },
     { ...projected, reason: "weaken", event: "error", ms: 12 },
   ]);
@@ -335,6 +348,7 @@ test("exports only bounded omp harness guard approval events from the omp source
         ...envelope({
           prompt: privateText,
           command: privateText,
+          tool: "bash",
           branch: privateText,
           path: privateText,
           session: privateText,
