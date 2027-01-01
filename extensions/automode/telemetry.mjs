@@ -21,6 +21,8 @@ const POLICY_HASH = /^[0-9a-f]{64}$/;
 const COMMIT = /^[0-9a-f]{40}$/;
 const REVIEW_REASONS = new Set(["consent", "unaskedChange", "leak", "weaken", "outward", "unspecified"]);
 const REVIEW_RESULTS = new Set(["approved", "not_approved", "error"]);
+/** Why omp ran a call without asking a checker. */
+const LOCAL_RULES = new Set(["worktree-edit", "approved-parent"]);
 // Exact public names only. Never derive a label from a custom tool name or prefix.
 const OMP_TOOLS = new Set([
   // OMP core tools
@@ -306,6 +308,7 @@ function* project(agent, record) {
     ...decision("omp", result, route),
     ...recorded,
     ...(route !== "local" && review),
+    ...(route === "local" && result === "allow" && LOCAL_RULES.has(row.rule) && { rule: row.rule }),
     ...(OMP_TOOLS.has(row.tool) && { tool: row.tool }),
     ...(result === "block" && REVIEW_REASONS.has(row.reason) && { reason: row.reason }),
   };

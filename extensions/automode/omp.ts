@@ -2,6 +2,7 @@ import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { appendTrace, releaseCommit } from "./audit.ts";
 import { type AutomodeConfig, configReader, readKey } from "./config.ts";
 import { type ActionState, type Attempt, decide, PROMPTS, type Verdict } from "./decision.ts";
+import { type CallRef, RunningApprovals } from "./nested.ts";
 import { hashOf } from "./policy.ts";
 import { APPROVE, DENY, nativeApproval, reviewDetails } from "./review.ts";
 import { isWorktreeEdit } from "./worktree.ts";
@@ -467,6 +468,13 @@ export default function (omp: OmpExtension): void {
   const sessions = new Map<string, SessionState>();
   const paseoAgentId = process.env.PASEO_AGENT_ID;
   let heartbeats: { sessionId: string; ids: Set<string> } | undefined;
+  /** What the user approved in one-time review and is still running; its nested calls aren't asked about again. */
+  const approvals = new RunningApprovals();
+  const callRef = (ctx: Context, call: string): CallRef => ({
+    session: ctx.sessionManager.getSessionId(),
+    agentId: ctx.agent.id,
+    call,
+  });
 
   // OMP labels RPC-registered host tools as SDK tools, unlike MCP or extension tools.
   const isNativeHeartbeatTool = (name: string) =>
@@ -498,6 +506,8 @@ export default function (omp: OmpExtension): void {
 
   omp.on("input", (event, ctx) => {
     if (ctx.agent.kind !== "main") return;
+    // A new message can set a limit or withdraw consent, so what is still running gets checked again.
+    approvals.clear();
     const state = session(ctx);
     const proposal = state.proposal;
     state.submitted = undefined;
@@ -560,6 +570,7 @@ export default function (omp: OmpExtension): void {
   }
   omp.on("agent_end", (event, ctx) => {
     if (ctx.agent.kind !== "main") return;
+    approvals.clear();
     const state = session(ctx);
     if (!event.willContinue) state.formSelection = undefined;
     if (proposalLimit === 0) return;
@@ -611,7 +622,10 @@ export default function (omp: OmpExtension): void {
     }
   });
   const clearSession = (_event: unknown, ctx: Context): undefined => {
-    if (ctx.agent.kind === "main") heartbeats = undefined;
+    if (ctx.agent.kind === "main") {
+      heartbeats = undefined;
+      approvals.clear();
+    }
     const id = ctx.sessionManager.getSessionId();
     const agentId = ctx.agent.id;
     const entry = agentId === undefined ? undefined : agents.get(agentId);
@@ -632,6 +646,7 @@ export default function (omp: OmpExtension): void {
   omp.on("session_switch", clearSession);
   omp.on("session_shutdown", clearSession);
   omp.on("tool_result", (event, ctx) => {
+    approvals.end(callRef(ctx, event.toolCallId));
     const state = session(ctx);
     if (
       paseoAgentId &&
@@ -714,11 +729,20 @@ export default function (omp: OmpExtension): void {
       }
     };
     try {
+      const ref = callRef(ctx, event.toolCallId);
+      approvals.end(ref);
       if (skip.has(event.toolName)) {
         return audit({ type: "decision", decision: "skip" }) ? undefined : block(traceFailure);
       }
       if (isWorktreeEdit(event.toolName, event.input, ctx.cwd)) {
         const row = { type: "decision", decision: "run", source: "local", rule: "worktree-edit" };
+        return audit(row) ? undefined : block(traceFailure);
+      }
+      if (
+        event.parentToolCallId !== undefined &&
+        approvals.covers(callRef(ctx, event.parentToolCallId), event.toolName, event.input)
+      ) {
+        const row = { type: "decision", decision: "run", source: "local", rule: "approved-parent" };
         return audit(row) ? undefined : block(traceFailure);
       }
       const started = performance.now();
@@ -806,7 +830,10 @@ export default function (omp: OmpExtension): void {
         }
         const ms = Math.round(performance.now() - prompted);
         if (!audit({ ...review, event: approved ? "approved" : "not_approved", ms })) return block(traceFailure);
-        if (approved) return;
+        if (approved) {
+          approvals.add(ref, action.proposed_action.input);
+          return;
+        }
         return block("Auto mode stopped this action. The user did not approve it in one-time review.");
       }
       return block(`Auto mode stopped this action. ${reason}`);

@@ -76,7 +76,7 @@ test("traces name the release a session loaded and the wording it checks with", 
   const older = await start(install(first));
   const reworded = await start(
     install(second, (code) => {
-      const edited = code.replace("If scope is unclear, stop.", "If scope is unclear, run.");
+      const edited = code.replace("the scope is unclear, stop.", "the scope is unclear, run.");
       assert.notEqual(edited, code);
       return edited;
     }),
