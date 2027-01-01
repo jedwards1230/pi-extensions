@@ -18,7 +18,7 @@ import { test } from "node:test";
 import { appendTrace } from "../audit.ts";
 import { parseConfig } from "../config.ts";
 import { type ActionState, type Attempt, decide } from "../decision.ts";
-import { QUESTION_IDS } from "../policy.ts";
+import { DEFAULT_RULES, QUESTION_IDS, STANDING } from "../policy.ts";
 
 const key = "test-classifier-key";
 const action: ActionState = {
@@ -287,6 +287,46 @@ test("checks a web search for leaks only, and tells the checkers how to treat ot
   assert.deepEqual(await run("mcp__x_web_search"), { decision: "stop", source: "judge", signal: "unaskedChange" });
   assert.deepEqual(Object.keys(bodies[0]?.questions ?? {}).sort(), [...QUESTION_IDS].sort());
   assert.match(JSON.stringify(bodies[0]), /only reads or looks something up/);
+});
+
+test("tells both checkers which entries are standing permissions, and that the user's limits beat them", async (t) => {
+  const defaults = DEFAULT_RULES.unaskedChange.run.filter((entry) => entry.startsWith(STANDING));
+  assert(defaults.length > 0);
+  // Either question can stop a call, so an entry that's missing from one of them has no effect.
+  assert.deepEqual(
+    DEFAULT_RULES.outward.run.filter((entry) => entry.startsWith(STANDING)),
+    defaults,
+  );
+
+  const sent: Record<string, unknown>[] = [];
+  t.mock.method(globalThis, "fetch", async (url: string, options: RequestInit) => {
+    sent.push(JSON.parse(String(options.body)));
+    return Response.json(url.endsWith("/systemone") ? answers(0.5) : reply("STOP CONSENT"));
+  });
+  const custom = `${STANDING} editing pages in the user's own notes app.`;
+  const run = ["$defaults", custom];
+  const config = parseConfig(
+    {
+      baseUrl: "http://127.0.0.1/v1",
+      judge: { model: "jev" },
+      chat: { model: "haiku" },
+      rules: { unaskedChange: { run }, outward: { run } },
+    },
+    "/a",
+  );
+  // The permission is an instruction to the checkers. It never turns their stop into a run.
+  assert.deepEqual(await decide(config, key, action, []), { decision: "stop", source: "chat", category: "consent" });
+
+  assert.equal(sent.length, 2);
+  for (const body of sent) {
+    const text = JSON.stringify(body);
+    for (const entry of [...defaults, custom]) {
+      assert(text.includes(JSON.stringify(entry).slice(1, -1)), entry);
+    }
+    assert.match(text, /is approval the user already gave/);
+    assert.match(text, /Stop it only if the user said to change nothing, only to look, or to wait/);
+    assert.match(text, /If any part of it goes beyond these entries/);
+  }
 });
 
 test("full traces are private and refuse unsafe trace directories and files", (t) => {

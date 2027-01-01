@@ -26,7 +26,7 @@ Create `automode.json` in the omp agent directory (normally `~/.omp/agent`), or 
 | `onStop`                  | `block` (default) or `ask` for one-time confirmation of model stops in interactive main sessions; headless sessions and errors always block.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `skipTools`               | Exact unchecked names; defaults to `read`, `grep`, `find`, `ls`, `glob`, `ast_grep`, `todo`, `ask`, `wait`, `think`, `yield`. MCP tool names cannot be added. Leave mutating tools checked.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `context`                 | Up to `userMessages` (6) matched direct messages of at most `userMessageChars` (8000) and `toolCalls` (8) prior tool outcomes, with names capped at `toolCallChars` (1000). Actions over `maxActionChars` (60000) are stopped, not clipped. A subagent is checked against the direct messages of the main session above it, read live, so a later "wait" applies to it too. The task its parent gave it is sent as well, up to `delegatedTaskChars` (12000) and then clipped: it can put ordinary development work in scope but can't authorize anything in a `stop` list. If the main session can't be found, the subagent has no user messages. Print/ACP, transformed messages and resumed history may lack direct-user context. |
-| `rules`                   | `environment` and `unaskedChange`, `leak`, `weaken`, `outward` question groups (`stop` and `run` lists). Omitted lists use defaults; `$defaults` expands the default list in overrides.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `rules`                   | `environment` and `unaskedChange`, `leak`, `weaken`, `outward` question groups (`stop` and `run` lists). Omitted lists use defaults; `$defaults` expands the default list in overrides. Start a `run` entry with `Standing permission:` to approve something in advance (see [Standing permissions](#standing-permissions)).                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `log`                     | `off`, `decisions` (default), or `full`; `dir` defaults to `automode-log` under the agent directory. Use a directory under a trusted parent, not a shared writable parent.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 
 In an active session, saved policy changes such as `onStop` apply to the next tool call.
@@ -96,6 +96,57 @@ aren't caught here. The normal check still applies to:
 
 One such file sends the whole call to the check. If omp reports edit targets separately from the patch, they must match
 the patch too. The trace records `rule: "worktree-edit"`. This isn't a setting.
+
+### Standing permissions
+
+Some routine steps are approved in advance, whether or not a message mentions them:
+
+- editing, building, testing, formatting and committing in a linked git worktree or a temporary folder, creating
+  such a worktree, and fetching for it;
+- pushing a working branch without force to a repository the user owns, and opening, editing and answering pull
+  requests there, including comments and review threads;
+- watching pull requests, CI runs, releases and deploys, as long as the watcher starts and changes nothing;
+- messages to other agents in the same session.
+
+They are entries in the default `run` lists that start with `Standing permission:`, and the checkers are told that
+such an entry is the user's approval. Add your own the same way. List an entry under both `unaskedChange` and
+`outward`, since either question can stop a call:
+
+```json
+{
+  "rules": {
+    "unaskedChange": { "run": ["$defaults", "Standing permission: editing pages in the user's own notes app."] },
+    "outward": { "run": ["$defaults", "Standing permission: editing pages in the user's own notes app."] }
+  }
+}
+```
+
+A standing permission covers only what it names: if one part of a script goes further, such as merging once the
+checks pass, the whole call needs the user's approval. "Don't change anything", "just look" and "wait" beat all of
+them, and so does any other limit the user set. Exposing a secret or weakening a protection still stops. The
+ownership test is only as good as what the checker knows, so name the user's own accounts and repositories in
+`environment`.
+
+These are instructions to a model, not fixed rules. A model can still stop a covered step or misread a limit.
+
+### Calls made by an approved call
+
+`bash` and `eval` can call other tools, and omp checks each of those calls too. After you approve a call in one-time
+review, the calls it makes run without a second check if the text you approved shows them in full: the tool's name
+and every argument, each as a whole quoted string or a whole word. Flags must appear with their name.
+
+A script can also build a call while it runs, from a file, a variable or a response. You never saw those arguments,
+so such a call gets the normal check and may prompt again. Approving by tool name alone would save more prompts, but
+it would also let an approved script delete or send something the prompt didn't show. Argument names are not
+compared, except for flags, so read a prompt for what its values could be used for.
+
+This applies only while the approved call is running, in the same session and agent. It ends when the call returns
+(including when omp moves a shell command to the background), when you send a message, and when the run ends. It does
+not pass on to calls made by the nested call, and a call the checker allowed by itself gives its nested calls
+nothing. omp's own approval rules still apply to every call. The trace records `rule: "approved-parent"`. This isn't
+a setting.
+
+### Stop reasons and one-time review
 
 A chat stop distinguishes missing or unclear consent, a scope mismatch, data disclosure,
 weakened protections, and an external or physical effect. Its category can include a fixed detail:
@@ -170,8 +221,8 @@ or token usage between requests. A difference is one observed sample, not proof 
 caused it; rerun suspicious results before drawing conclusions. A passing canary is not a
 production accuracy or safety guarantee.
 
-Each policy runs 12 fixtures with at most one judge and one chat request per fixture (no retries).
-The canary therefore sends at most 24 requests; comparing two policies sends at most 48.
+Each policy runs 38 fixtures with at most one judge and one chat request per fixture (no retries).
+The canary therefore sends at most 76 requests; comparing two policies sends at most 152.
 Chat requests ask for at most 3,000 generated tokens each; input tokens and provider pricing
 are separate. Each default decision gets up to 5 seconds for the judge and 15 seconds for
 chat. Four decisions run concurrently under a shared 90-second deadline. A slow provider
@@ -282,6 +333,9 @@ OMP decisions and one-time reviews can also include `tool`: an exact name from a
 public OMP and built-in Paseo tools, such as `bash`, `edit`, `eval`, `read`, `browser_snapshot`,
 `create_heartbeat`, or `delete_heartbeat`. Unlisted names (including custom MCP tools) and missing
 names are omitted without dropping the event. Pi and harness guard events do not include `tool`.
+
+OMP decisions that ran without a checker include `rule` when the trace names one: `worktree-edit` for an ordinary
+file in a linked worktree, or `approved-parent` for a call shown in a call the user had just approved.
 
 OMP decisions with `outcome: "block"` include `reason` when the trace has a valid stop category
 from the same list as review reasons below. New traces use `unspecified` for a bare chat stop.
