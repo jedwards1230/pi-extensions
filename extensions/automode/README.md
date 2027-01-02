@@ -34,10 +34,11 @@ A check or confirmation already in progress keeps the policy it started with.
 If the config disappears or becomes invalid, calls are blocked until a valid file is restored.
 Reload the extension to change `enabled`, `context`, or the config file path.
 
-On Windows, keep the log directory inside the user's profile. Auto Mode checks
-the directory ACLs before writing and refuses junctions and directories that
-grant access beyond the current user, SYSTEM, or local Administrators. Unsafe
-trace paths still block tool calls.
+On Windows, keep the log directory inside the user's profile. Auto Mode rejects
+junctions and checks the ACLs before writing. Only the current user, SYSTEM and
+local Administrators may access the trace directory. Other principals may read
+or traverse its parent directories, but may not modify them. An unsafe trace
+path blocks tool calls.
 
 `context.assistantProposalChars` bounds the visible assistant excerpt to 2,000 characters by
 default (0–8,000; set to `0` to turn it off). When the main session finishes on a visible
