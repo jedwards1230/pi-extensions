@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { appendFileSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, realpathSync } from "node:fs";
-import { dirname, join, sep } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { appendWindowsTrace } from "./audit-windows.ts";
 
 const filename = `${randomUUID()}.jsonl`;
 
@@ -20,6 +21,13 @@ export function releaseCommit(moduleUrl: string): string | undefined {
 
 /** Follow neither an existing trace symlink nor an untrusted trace directory. */
 export function appendTrace(dir: string, row: unknown, key?: string): void {
+  const line = JSON.stringify({ version: 1, at: new Date().toISOString(), row });
+  const escaped = key ? JSON.stringify(key).slice(1, -1) : undefined;
+  const record = `${escaped ? line.replaceAll(escaped, "[redacted]") : line}\n`;
+  if (process.platform === "win32") {
+    appendWindowsTrace(resolve(dir), record);
+    return;
+  }
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const uid = process.getuid?.();
   const folder = lstatSync(dir);
@@ -36,9 +44,7 @@ export function appendTrace(dir: string, row: unknown, key?: string): void {
     if (!file.isFile() || file.uid !== uid || file.nlink !== 1 || (file.mode & 0o077) !== 0) {
       throw new Error("unsafe auto-mode trace file");
     }
-    const line = JSON.stringify({ version: 1, at: new Date().toISOString(), row });
-    const escaped = key ? JSON.stringify(key).slice(1, -1) : undefined;
-    appendFileSync(fd, `${escaped ? line.replaceAll(escaped, "[redacted]") : line}\n`);
+    appendFileSync(fd, record);
   } finally {
     closeSync(fd);
   }
