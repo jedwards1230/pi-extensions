@@ -385,7 +385,9 @@ test("tells both checkers which entries are standing permissions, and that the u
   }
 });
 
-test("full traces are private and refuse unsafe trace directories and files", (t) => {
+test("full traces are private and refuse unsafe trace directories and files", {
+  skip: process.platform === "win32",
+}, (t) => {
   const root = mkdtempSync(join(tmpdir(), "omp-automode-audit-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const dir = join(root, "traces");
