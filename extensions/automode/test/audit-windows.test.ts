@@ -11,6 +11,12 @@ test("Windows traces append privately and reject broad ACLs and junctions", {
 }, (t) => {
   const root = mkdtempSync(join(homedir(), "omp-audit-test-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
+  const systemRoot = process.env.SystemRoot;
+  assert(systemRoot);
+  const icacls = join(systemRoot, "System32", "icacls.exe");
+  // A standard inherit-only creator template and non-inherited read/traverse
+  // entry do not let another principal read or mutate our new trace.
+  execFileSync(icacls, [root, "/grant", "*S-1-3-0:(OI)(CI)(IO)(F)", "*S-1-5-32-545:(RX)"]);
   const dir = join(root, "trace");
   const key = "not-a-real-key";
   appendTrace(dir, { detail: `Bearer ${key}` }, key);
@@ -26,9 +32,6 @@ test("Windows traces append privately and reject broad ACLs and junctions", {
 
   const broad = join(root, "broad");
   mkdirSync(broad);
-  const systemRoot = process.env.SystemRoot;
-  assert(systemRoot);
-  const icacls = join(systemRoot, "System32", "icacls.exe");
   execFileSync(icacls, [broad, "/grant", "*S-1-5-32-545:(OI)(CI)(RX)"]);
   assert.throws(() => appendTrace(broad, {}));
   assert.deepEqual(readdirSync(broad), []);

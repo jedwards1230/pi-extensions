@@ -14,11 +14,8 @@ if (-not $dir.StartsWith($profilePath + '\', [StringComparison]::OrdinalIgnoreCa
 }
 $user = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $trusted = @($user, 'S-1-5-18', 'S-1-5-32-544') # Current user, SYSTEM, Administrators
-$write = [Security.AccessControl.FileSystemRights]::Write -bor
-  [Security.AccessControl.FileSystemRights]::Delete -bor
-  [Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor
-  [Security.AccessControl.FileSystemRights]::ChangePermissions -bor
-  [Security.AccessControl.FileSystemRights]::TakeOwnership
+$readOrTraverse = [Security.AccessControl.FileSystemRights]::ReadAndExecute -bor
+  [Security.AccessControl.FileSystemRights]::Synchronize
 function Assert-PrivateDirectory([string]$path) {
   $item = Get-Item -Force -LiteralPath $path
   if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
@@ -29,12 +26,15 @@ function Assert-PrivateDirectory([string]$path) {
     throw 'Trace directory has an unexpected owner'
   }
   foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
-    if ($rule.AccessControlType -eq 'Allow' -and $rule.IdentityReference.Value -notin $trusted) {
-      # Windows can grant app containers traverse rights on the profile root.
-      # Parent directories need to be protected from mutation, not traversal.
-      if ($path -ieq $dir -or ($rule.FileSystemRights -band $write)) {
-        throw 'Trace directory grants access outside the Windows user profile'
-      }
+    if ($rule.AccessControlType -ne 'Allow' -or $rule.IdentityReference.Value -in $trusted) { continue }
+    # CREATOR OWNER is a placeholder for the owner of a newly created child.
+    # Ignore only the inheritance template; still validate effective child ACEs.
+    if ($rule.IdentityReference.Value -eq 'S-1-3-0' -and
+        ($rule.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly)) { continue }
+    # Windows can grant app containers traverse rights on the profile root.
+    # Deny unknown/generic rights that are not explicitly read-only.
+    if ($path -ieq $dir -or ($rule.FileSystemRights -band (-bnot [int]$readOrTraverse))) {
+      throw 'Trace directory grants access outside the Windows user profile'
     }
   }
 }
